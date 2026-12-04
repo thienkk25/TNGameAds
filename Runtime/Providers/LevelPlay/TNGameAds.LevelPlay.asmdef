@@ -1,0 +1,25 @@
+{
+    "name": "TNGameAds.LevelPlay",
+    "rootNamespace": "TNGameAds.Providers",
+    "references": [
+        "TNGameAds",
+        "Unity.LevelPlay"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "TNGAMEADS_LEVELPLAY"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.unity.services.levelplay",
+            "expression": "9.7.1",
+            "define": "TNGAMEADS_LEVELPLAY_NEW_API"
+        }
+    ],
+    "noEngineReferences": false
+}

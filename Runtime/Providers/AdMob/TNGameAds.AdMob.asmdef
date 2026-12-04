@@ -1,0 +1,18 @@
+{
+    "name": "TNGameAds.AdMob",
+    "rootNamespace": "TNGameAds.Providers",
+    "references": [
+        "TNGameAds"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "TNGAMEADS_ADMOB"
+    ],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

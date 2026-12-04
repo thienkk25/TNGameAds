@@ -1,0 +1,375 @@
+// Compiled only when the TNGAMEADS_ADMOB define is set (done automatically by the editor when the
+// Google Mobile Ads SDK is detected). (Chỉ biên dịch khi có define TNGAMEADS_ADMOB — tự thêm khi phát hiện SDK.)
+using System;
+using System.Collections.Generic;
+using GoogleMobileAds.Api;
+using GoogleMobileAds.Ump.Api;
+using UnityEngine;
+
+namespace TNGameAds.Providers
+{
+    /// <summary>
+    /// Adapter for the Google Mobile Ads (AdMob) Unity plugin, v9+ API.
+    /// (Adapter cho Google Mobile Ads — AdMob.)
+    /// </summary>
+    public sealed class AdMobAdsProvider : IAdsProvider, IPrivacyOptionsProvider, IDisposable
+    {
+        // Google's official sample ad units, used when testMode is on. (ID test chính thức của Google.)
+#if UNITY_IOS
+        const string TestRewarded = "ca-app-pub-3940256099942544/1712485313";
+        const string TestInterstitial = "ca-app-pub-3940256099942544/4411468910";
+        const string TestBanner = "ca-app-pub-3940256099942544/2435281174";
+#else
+        const string TestRewarded = "ca-app-pub-3940256099942544/5224354917";
+        const string TestInterstitial = "ca-app-pub-3940256099942544/1033173712";
+        const string TestBanner = "ca-app-pub-3940256099942544/9214589741";
+#endif
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        static void Register() => AdsProviderRegistry.Register(AdsProviderIds.AdMob, () => new AdMobAdsProvider());
+
+        AdsProviderContext _ctx;
+        RewardedAd _rewarded;
+        InterstitialAd _interstitial;
+        BannerView _banner;
+        BannerPosition _bannerPosition;
+        string _bannerPlacement;
+        string _fullscreenPlacement;
+
+        public string Id => AdsProviderIds.AdMob;
+
+        string UnitId(AdFormat format)
+        {
+            if (_ctx.Config.testMode)
+            {
+                switch (format)
+                {
+                    case AdFormat.Rewarded: return TestRewarded;
+                    case AdFormat.Interstitial: return TestInterstitial;
+                    case AdFormat.Banner: return TestBanner;
+                }
+            }
+
+            return _ctx.Ids.Get(format);
+        }
+
+        // ------------------------------------------------------------------ init
+
+        public void Initialize(AdsProviderContext context, Action<bool, string> onCompleted)
+        {
+            _ctx = context;
+            // Every SDK callback below is marshalled with _ctx.Post, so the SDK may raise them on any thread.
+            // (Mọi callback đều qua _ctx.Post nên SDK gọi từ luồng nào cũng được.)
+            ApplyRequestConfiguration();
+
+            if (_ctx.Config.privacy.requestConsentOnStart) GatherConsent(() => StartSdk(onCompleted));
+            else StartSdk(onCompleted);
+        }
+
+        void GatherConsent(Action next)
+        {
+            var request = new ConsentRequestParameters
+            {
+                TagForUnderAgeOfConsent = _ctx.Privacy.UnderAgeOfConsent
+            };
+
+            if (_ctx.Config.testMode && _ctx.Config.testDeviceIds.Count > 0)
+            {
+                request.ConsentDebugSettings = new ConsentDebugSettings
+                {
+                    DebugGeography = DebugGeography.EEA,
+                    TestDeviceHashedIds = new List<string>(_ctx.Config.testDeviceIds)
+                };
+            }
+
+            ConsentInformation.Update(request, updateError => _ctx.Post(() =>
+            {
+                if (updateError != null)
+                {
+                    _ctx.Warn($"AdMob consent update failed: {updateError.Message}");
+                    next();
+                    return;
+                }
+
+                ConsentForm.LoadAndShowConsentFormIfRequired(formError => _ctx.Post(() =>
+                {
+                    if (formError != null) _ctx.Warn($"AdMob consent form error: {formError.Message}");
+                    next();
+                }));
+            }));
+        }
+
+        void StartSdk(Action<bool, string> onCompleted)
+        {
+            if (_ctx.Config.privacy.requestConsentOnStart && !ConsentInformation.CanRequestAds())
+            {
+                // Google policy: do not request ads until consent allows it. (Chưa được phép thì không tải quảng cáo.)
+                onCompleted(false, "AdMob consent does not allow requesting ads yet");
+                return;
+            }
+
+            MobileAds.Initialize(_ => _ctx.Post(() => onCompleted(true, null)));
+        }
+
+        void ApplyRequestConfiguration()
+        {
+            var config = new RequestConfiguration
+            {
+                TestDeviceIds = new List<string>(_ctx.Config.testDeviceIds)
+            };
+
+            // The Tag* fields are deprecated in v11 but kept so the adapter also builds on AdMob v9 / v10.
+            // (Giữ API cũ để tương thích AdMob v9/v10.)
+#pragma warning disable CS0618
+            if (_ctx.Privacy.ChildDirected)
+                config.TagForChildDirectedTreatment = TagForChildDirectedTreatment.True;
+            if (_ctx.Privacy.UnderAgeOfConsent)
+                config.TagForUnderAgeOfConsent = TagForUnderAgeOfConsent.True;
+#pragma warning restore CS0618
+
+            MobileAds.SetRequestConfiguration(config);
+        }
+
+        public void SetPrivacy(AdsPrivacy privacy)
+        {
+            // AdMob reads GDPR / US-state consent from UMP (IAB TCF / GPP strings); manual flags are ignored.
+            // (AdMob lấy đồng ý từ UMP; cờ thủ công không dùng.)
+            if (_ctx != null) ApplyRequestConfiguration();
+        }
+
+        public bool IsPrivacyOptionsRequired =>
+            ConsentInformation.PrivacyOptionsRequirementStatus == PrivacyOptionsRequirementStatus.Required;
+
+        public void ShowPrivacyOptions(Action<string> onClosed)
+        {
+            ConsentForm.ShowPrivacyOptionsForm(error => _ctx.Post(() => onClosed?.Invoke(error?.Message)));
+        }
+
+        // ------------------------------------------------------------------ load
+
+        public void Load(AdFormat format)
+        {
+            var unitId = UnitId(format);
+            if (string.IsNullOrEmpty(unitId))
+            {
+                // Missing id: warn and stay "not ready" instead of retrying forever. (Thiếu ID: chỉ cảnh báo.)
+                _ctx.Warn($"AdMob {format} ad unit id is empty — {format} ads are off.");
+                return;
+            }
+
+            switch (format)
+            {
+                case AdFormat.Rewarded:
+                    RewardedAd.Load(unitId, new AdRequest(), (ad, error) => _ctx.Post(() =>
+                    {
+                        if (error != null || ad == null)
+                        {
+                            _ctx.Listener.OnAdLoadFailed(format, error?.GetMessage() ?? "null ad");
+                            return;
+                        }
+
+                        _rewarded?.Destroy();
+                        _rewarded = ad;
+                        ad.OnAdPaid += v => _ctx.Post(() => ReportRevenue(v, format, ad.GetResponseInfo(), unitId));
+                        _ctx.Listener.OnAdLoaded(format);
+                    }));
+                    break;
+
+                case AdFormat.Interstitial:
+                    InterstitialAd.Load(unitId, new AdRequest(), (ad, error) => _ctx.Post(() =>
+                    {
+                        if (error != null || ad == null)
+                        {
+                            _ctx.Listener.OnAdLoadFailed(format, error?.GetMessage() ?? "null ad");
+                            return;
+                        }
+
+                        _interstitial?.Destroy();
+                        _interstitial = ad;
+                        ad.OnAdPaid += v => _ctx.Post(() => ReportRevenue(v, format, ad.GetResponseInfo(), unitId));
+                        _ctx.Listener.OnAdLoaded(format);
+                    }));
+                    break;
+
+                default:
+                    _ctx.Listener.OnAdLoadFailed(format, "use ShowBanner for banners");
+                    break;
+            }
+        }
+
+        public bool IsReady(AdFormat format)
+        {
+            switch (format)
+            {
+                case AdFormat.Rewarded: return _rewarded != null && _rewarded.CanShowAd();
+                case AdFormat.Interstitial: return _interstitial != null && _interstitial.CanShowAd();
+                default: return false;
+            }
+        }
+
+        // ------------------------------------------------------------------ show
+
+        public void Show(AdFormat format, string placement, Action<AdShowStatus, string> onFinished)
+        {
+            if (format == AdFormat.Rewarded) ShowRewarded(placement, onFinished);
+            else if (format == AdFormat.Interstitial) ShowInterstitial(placement, onFinished);
+            else onFinished(AdShowStatus.Failed, "unsupported format");
+        }
+
+        void ShowRewarded(string placement, Action<AdShowStatus, string> onFinished)
+        {
+            _fullscreenPlacement = placement;
+            var ad = _rewarded;
+            _rewarded = null;
+            if (ad == null || !ad.CanShowAd())
+            {
+                ad?.Destroy();
+                onFinished(AdShowStatus.Failed, "rewarded not ready");
+                return;
+            }
+
+            var earned = false;
+            var done = false;
+
+            void Finish(AdShowStatus status, string message)
+            {
+                if (done) return;
+                done = true;
+                ad.Destroy();
+                onFinished(status, message);
+            }
+
+            ad.OnAdFullScreenContentOpened += () => _ctx.Post(() => _ctx.Listener.OnAdOpened(AdFormat.Rewarded, placement));
+            ad.OnAdClicked += () => _ctx.Post(() => _ctx.Listener.OnAdClicked(AdFormat.Rewarded, placement));
+            ad.OnAdFullScreenContentFailed += e => _ctx.Post(() => Finish(AdShowStatus.Failed, e?.GetMessage()));
+            ad.OnAdFullScreenContentClosed += () => _ctx.Post(() =>
+            {
+                if (earned)
+                {
+                    Finish(AdShowStatus.Completed, null);
+                    return;
+                }
+
+                // The reward callback can arrive just after "closed". (Callback thưởng có thể đến sau "đóng".)
+                _ctx.Delay(0.5f, () => Finish(earned ? AdShowStatus.Completed : AdShowStatus.Cancelled, null));
+            });
+
+            ad.Show(_ => _ctx.Post(() => earned = true));
+        }
+
+        void ShowInterstitial(string placement, Action<AdShowStatus, string> onFinished)
+        {
+            _fullscreenPlacement = placement;
+            var ad = _interstitial;
+            _interstitial = null;
+            if (ad == null || !ad.CanShowAd())
+            {
+                ad?.Destroy();
+                onFinished(AdShowStatus.Failed, "interstitial not ready");
+                return;
+            }
+
+            var done = false;
+
+            void Finish(AdShowStatus status, string message)
+            {
+                if (done) return;
+                done = true;
+                ad.Destroy();
+                onFinished(status, message);
+            }
+
+            ad.OnAdFullScreenContentOpened += () => _ctx.Post(() => _ctx.Listener.OnAdOpened(AdFormat.Interstitial, placement));
+            ad.OnAdClicked += () => _ctx.Post(() => _ctx.Listener.OnAdClicked(AdFormat.Interstitial, placement));
+            ad.OnAdFullScreenContentFailed += e => _ctx.Post(() => Finish(AdShowStatus.Failed, e?.GetMessage()));
+            ad.OnAdFullScreenContentClosed += () => _ctx.Post(() => Finish(AdShowStatus.Completed, null));
+            ad.Show();
+        }
+
+        // ------------------------------------------------------------------ banner
+
+        public void ShowBanner(BannerPosition position, string placement)
+        {
+            if (_banner != null && _bannerPosition == position)
+            {
+                _banner.Show();
+                return;
+            }
+
+            DestroyBanner();
+
+            var unitId = UnitId(AdFormat.Banner);
+            if (string.IsNullOrEmpty(unitId))
+            {
+                _ctx.Warn("AdMob banner ad unit id is empty — banner is off.");
+                return;
+            }
+
+            _bannerPosition = position;
+            _bannerPlacement = placement;
+
+            var size = _ctx.Config.adaptiveBanner
+                ? AdSize.GetCurrentOrientationAnchoredAdaptiveBannerAdSizeWithWidth(AdSize.FullWidth)
+                : AdSize.Banner;
+            var banner = new BannerView(unitId, size, position == BannerPosition.Top ? AdPosition.Top : AdPosition.Bottom);
+            _banner = banner;
+
+            banner.OnBannerAdLoaded += () => _ctx.Post(() =>
+            {
+                if (_banner == banner) _ctx.Listener.OnAdLoaded(AdFormat.Banner);
+            });
+            banner.OnBannerAdLoadFailed += e => _ctx.Post(() =>
+            {
+                if (_banner == banner) _ctx.Listener.OnAdLoadFailed(AdFormat.Banner, e?.GetMessage());
+            });
+            banner.OnAdClicked += () => _ctx.Post(() => _ctx.Listener.OnAdClicked(AdFormat.Banner, _bannerPlacement));
+            banner.OnAdPaid += v => _ctx.Post(() => ReportRevenue(v, AdFormat.Banner, banner.GetResponseInfo(), unitId));
+            banner.LoadAd(new AdRequest());
+        }
+
+        public void HideBanner() => _banner?.Hide();
+
+        public void DestroyBanner()
+        {
+            _banner?.Destroy();
+            _banner = null;
+        }
+
+        // ------------------------------------------------------------------ misc
+
+        void ReportRevenue(AdValue value, AdFormat format, ResponseInfo info, string unitId)
+        {
+            if (value == null) return;
+            string network = null;
+            try
+            {
+                network = info?.GetLoadedAdapterResponseInfo()?.AdSourceName;
+            }
+            catch (Exception)
+            {
+                // Response info is optional. (Thông tin phản hồi không bắt buộc.)
+            }
+
+            var placement = format == AdFormat.Banner ? _bannerPlacement : _fullscreenPlacement;
+            _ctx.Listener.OnAdRevenuePaid(new AdRevenue(Id, network ?? "admob", format, placement, unitId,
+                value.Value / 1_000_000d, value.CurrencyCode, value.Precision.ToString()));
+        }
+
+        public void OpenDebugger()
+        {
+            MobileAds.OpenAdInspector(error =>
+            {
+                if (error != null) _ctx?.Post(() => _ctx.Warn($"Ad Inspector: {error.GetMessage()}"));
+            });
+        }
+
+        public void Dispose()
+        {
+            _rewarded?.Destroy();
+            _interstitial?.Destroy();
+            DestroyBanner();
+            _rewarded = null;
+            _interstitial = null;
+        }
+    }
+}
