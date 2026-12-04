@@ -1,0 +1,18 @@
+{
+    "name": "TNGameAds.Editor",
+    "rootNamespace": "TNGameAds.Editor",
+    "references": [
+        "TNGameAds"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
