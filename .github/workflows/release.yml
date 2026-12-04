@@ -1,0 +1,67 @@
+# Release: pushing a tag vX.Y.Z creates the GitHub Release with the notes from CHANGELOG.md.
+# (Đẩy tag vX.Y.Z sẽ tự tạo GitHub Release, nội dung lấy từ CHANGELOG.md.)
+#
+#   git tag -a v1.2.0 -m "v1.2.0" && git push origin v1.2.0
+#
+# For a tag that already exists, run it by hand: Actions > Release > Run workflow > tag.
+# (Tag đã có sẵn: chạy tay trong Actions > Release > Run workflow.)
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to release, e.g. v1.1.0 (Tag có sẵn)"
+        required: true
+
+permissions:
+  contents: write # create the release (tạo release)
+
+jobs:
+  release:
+    name: GitHub Release
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      # Scripts from the workflow's branch, package from the tag (old tags may not have the scripts).
+      # (Script lấy từ nhánh chạy workflow, package lấy từ tag — tag cũ có thể chưa có script.)
+      - uses: actions/checkout@v7
+        with:
+          path: ci
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+          path: pkg
+
+      - name: Validate package and tag (Kiểm tra package và tag)
+        run: python3 ci/.github/scripts/validate_package.py --root pkg --tag "$TAG"
+
+      - name: Release notes from CHANGELOG (Nội dung từ CHANGELOG)
+        working-directory: pkg
+        run: |
+          {
+            python3 ../ci/.github/scripts/validate_package.py --root . --release-notes
+            echo
+            echo "**Install (Cài đặt):** \`https://github.com/${GITHUB_REPOSITORY}.git#${TAG}\`"
+            previous=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/##' | sort -V | awk -v t="$TAG" '$0 == t { print prev; exit } { prev = $0 }')
+            if [ -n "$previous" ]; then
+              echo
+              echo "**Full changelog:** https://github.com/${GITHUB_REPOSITORY}/compare/${previous}...${TAG}"
+            fi
+          } > ../release-notes.md
+          cat ../release-notes.md
+
+      - name: Create or update the release (Tạo / cập nhật release)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          name=$(python3 -c "import json; print(json.load(open('pkg/package.json'))['displayName'])")
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" --title "$name $TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" --title "$name $TAG" --notes-file release-notes.md --verify-tag
+          fi
