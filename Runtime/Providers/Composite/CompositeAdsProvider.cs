@@ -12,7 +12,7 @@ namespace TNGameAds
     /// TNAds tự tạo khi cấu hình có provider dự phòng — ví dụ server quảng cáo riêng trước, AdMob sau.)
     /// </summary>
     public sealed class CompositeAdsProvider : IAdsProvider, IServerSideVerificationProvider, IPrivacyOptionsProvider,
-        IDisposable
+        INativeOverlayProvider, ICustomNativeAdProvider, IDisposable
     {
         sealed class Child
         {
@@ -55,6 +55,11 @@ namespace TNGameAds
         /// load round can use the whole chain. (Chờ thêm các provider khác sau khi provider đầu tiên sẵn sàng.)
         /// </summary>
         public static float InitGraceSeconds = 3f;
+
+        int _nativeIndex = -1;
+        NativeOverlayOptions _nativeOptions;
+        string _nativePlacement;
+        readonly Dictionary<NativeAdData, Child> _nativeOwners = new Dictionary<NativeAdData, Child>();
 
         int _bannerIndex = -1;
         BannerPosition _bannerPosition;
@@ -198,6 +203,12 @@ namespace TNGameAds
                 return;
             }
 
+            if (format == AdFormat.Native)
+            {
+                if (index == _nativeIndex) _listener.OnAdLoaded(format);
+                return;
+            }
+
             if (!_loading.TryGetValue(format, out var loading) || !loading || _loadIndex[format] != index) return;
             _loading[format] = false;
             _listener.OnAdLoaded(format);
@@ -208,6 +219,12 @@ namespace TNGameAds
             if (format == AdFormat.Banner)
             {
                 OnBannerFailed(index, error);
+                return;
+            }
+
+            if (format == AdFormat.Native)
+            {
+                OnNativeOverlayFailed(index, error);
                 return;
             }
 
@@ -293,6 +310,123 @@ namespace TNGameAds
         {
             if (_bannerIndex >= 0) _children[_bannerIndex].Provider.DestroyBanner();
             _bannerIndex = -1;
+        }
+
+        // ------------------------------------------------------------------ native overlay waterfall
+
+        bool CanServeNative<T>(Child c) where T : class =>
+            c.Initialized && c.Provider is T && Supports(c, AdFormat.Native);
+
+        public void ShowNativeOverlay(NativeOverlayOptions options, string placement)
+        {
+            _nativeOptions = options;
+            _nativePlacement = placement;
+            if (_nativeIndex >= 0)
+            {
+                ((INativeOverlayProvider)_children[_nativeIndex].Provider).ShowNativeOverlay(options, placement);
+                return;
+            }
+
+            ShowNativeOverlayFrom(0);
+        }
+
+        void ShowNativeOverlayFrom(int start)
+        {
+            for (var i = start; i < _children.Count; i++)
+            {
+                if (!CanServeNative<INativeOverlayProvider>(_children[i])) continue;
+                _nativeIndex = i;
+                ((INativeOverlayProvider)_children[i].Provider).ShowNativeOverlay(_nativeOptions, _nativePlacement);
+                return;
+            }
+
+            _nativeIndex = -1;
+            _listener.OnAdLoadFailed(AdFormat.Native, "no provider has a native overlay");
+        }
+
+        void OnNativeOverlayFailed(int index, string error)
+        {
+            if (index != _nativeIndex) return;
+            TNAdsLog.Info($"Fallback chain: '{_children[index].Provider.Id}' has no native ad ({error}), trying next.");
+            ((INativeOverlayProvider)_children[index].Provider).DestroyNativeOverlay();
+            ShowNativeOverlayFrom(index + 1);
+        }
+
+        public void HideNativeOverlay()
+        {
+            if (_nativeIndex >= 0) ((INativeOverlayProvider)_children[_nativeIndex].Provider).HideNativeOverlay();
+        }
+
+        public void DestroyNativeOverlay()
+        {
+            if (_nativeIndex >= 0) ((INativeOverlayProvider)_children[_nativeIndex].Provider).DestroyNativeOverlay();
+            _nativeIndex = -1;
+        }
+
+        // ------------------------------------------------------------------ custom native waterfall
+
+        public void LoadNativeAd(string placement, Action<NativeAdData, string> onCompleted)
+        {
+            var errors = new List<string>();
+
+            void TryFrom(int start)
+            {
+                for (var i = start; i < _children.Count; i++)
+                {
+                    var child = _children[i];
+                    if (!CanServeNative<ICustomNativeAdProvider>(child)) continue;
+                    var index = i;
+                    var done = false;
+                    try
+                    {
+                        ((ICustomNativeAdProvider)child.Provider).LoadNativeAd(placement, (data, error) =>
+                        {
+                            if (done) return;
+                            done = true;
+                            if (data != null)
+                            {
+                                _nativeOwners[data] = child;
+                                onCompleted(data, null);
+                                return;
+                            }
+
+                            errors.Add($"{child.Provider.Id}: {error}");
+                            TryFrom(index + 1);
+                        });
+                    }
+                    catch (Exception e)
+                    {
+                        TNAdsLog.Exception(e);
+                        if (!done)
+                        {
+                            done = true;
+                            errors.Add($"{child.Provider.Id}: {e.Message}");
+                            TryFrom(index + 1);
+                        }
+                    }
+
+                    return;
+                }
+
+                onCompleted(null, errors.Count > 0 ? string.Join("; ", errors) : "no provider has custom native ads");
+            }
+
+            TryFrom(0);
+        }
+
+        /// <summary>The provider that served a custom native ad. (Provider đã cung cấp quảng cáo gốc này.)</summary>
+        public IAdsProvider OwnerOf(NativeAdData data) =>
+            data != null && _nativeOwners.TryGetValue(data, out var child) ? child.Provider : null;
+
+        ICustomNativeAdProvider CustomOwner(NativeAdData data) => OwnerOf(data) as ICustomNativeAdProvider;
+
+        public void OnNativeImpression(NativeAdData ad) => CustomOwner(ad)?.OnNativeImpression(ad);
+        public void OnNativeClick(NativeAdData ad) => CustomOwner(ad)?.OnNativeClick(ad);
+
+        public void DestroyNativeAd(NativeAdData ad)
+        {
+            CustomOwner(ad)?.DestroyNativeAd(ad);
+            if (ad != null) _nativeOwners.Remove(ad);
         }
 
         // ------------------------------------------------------------------ pass-through

@@ -13,17 +13,19 @@ namespace TNGameAds.Providers
     /// (Adapter cho Google Mobile Ads — AdMob.)
     /// </summary>
     public sealed class AdMobAdsProvider : IAdsProvider, IPrivacyOptionsProvider, IServerSideVerificationProvider,
-        IAdFormatSupport, IDisposable
+        IAdFormatSupport, INativeOverlayProvider, IDisposable
     {
         // Google's official sample ad units, used when testMode is on. (ID test chính thức của Google.)
 #if UNITY_IOS
         const string TestRewarded = "ca-app-pub-3940256099942544/1712485313";
         const string TestInterstitial = "ca-app-pub-3940256099942544/4411468910";
         const string TestBanner = "ca-app-pub-3940256099942544/2435281174";
+        const string TestNative = "ca-app-pub-3940256099942544/3986624511";
 #else
         const string TestRewarded = "ca-app-pub-3940256099942544/5224354917";
         const string TestInterstitial = "ca-app-pub-3940256099942544/1033173712";
         const string TestBanner = "ca-app-pub-3940256099942544/9214589741";
+        const string TestNative = "ca-app-pub-3940256099942544/2247696110";
 #endif
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
@@ -36,6 +38,11 @@ namespace TNGameAds.Providers
         BannerPosition _bannerPosition;
         string _bannerPlacement;
         string _fullscreenPlacement;
+        NativeOverlayAd _native;
+        bool _nativeLoading;
+        NativeOverlayOptions _nativeOptions;
+        NativeOverlayOptions _nativeRendered;
+        string _nativePlacement;
         string _ssvUserId;
         string _ssvCustomData;
 
@@ -50,6 +57,7 @@ namespace TNGameAds.Providers
                     case AdFormat.Rewarded: return TestRewarded;
                     case AdFormat.Interstitial: return TestInterstitial;
                     case AdFormat.Banner: return TestBanner;
+                    case AdFormat.Native: return TestNative;
                 }
             }
 
@@ -367,6 +375,135 @@ namespace TNGameAds.Providers
             _banner = null;
         }
 
+        // ------------------------------------------------------------------ native overlay (quảng cáo gốc)
+
+        public void ShowNativeOverlay(NativeOverlayOptions options, string placement)
+        {
+            _nativeOptions = options ?? new NativeOverlayOptions();
+            _nativePlacement = placement;
+
+            if (_native != null)
+            {
+                RenderNative();
+                return;
+            }
+
+            if (_nativeLoading) return; // rendered with the latest options when loaded (vẽ khi tải xong)
+
+            var unitId = UnitId(AdFormat.Native);
+            if (string.IsNullOrEmpty(unitId))
+            {
+                _ctx.Warn("AdMob native ad unit id is empty — native overlay is off.");
+                return;
+            }
+
+            _nativeLoading = true;
+            NativeOverlayAd.Load(unitId, new AdRequest(), new NativeAdOptions(), (ad, error) => _ctx.Post(() =>
+            {
+                _nativeLoading = false;
+                if (error != null || ad == null)
+                {
+                    _ctx.Listener.OnAdLoadFailed(AdFormat.Native, error?.GetMessage() ?? "null ad");
+                    return;
+                }
+
+                _native = ad;
+                _nativeRendered = null;
+                ad.OnAdClicked += () => _ctx.Post(() => _ctx.Listener.OnAdClicked(AdFormat.Native, _nativePlacement));
+                ad.OnAdImpressionRecorded += () => _ctx.Post(() => _ctx.Listener.OnAdOpened(AdFormat.Native, _nativePlacement));
+                ad.OnAdPaid += v => _ctx.Post(() => ReportRevenue(v, AdFormat.Native, ad.GetResponseInfo(), unitId));
+                RenderNative();
+                _ctx.Listener.OnAdLoaded(AdFormat.Native);
+            }));
+        }
+
+        void RenderNative()
+        {
+            var o = _nativeOptions;
+            if (_nativeRendered != null && o.SameStyleAs(_nativeRendered))
+            {
+                // Same look: just move it. (Cùng giao diện: chỉ di chuyển.)
+                if (o.position == NativeOverlayPosition.Custom)
+                {
+                    ToDp(o.screenRect, out var x, out var y, out _, out _);
+                    _native.SetTemplatePosition(x, y);
+                }
+                else
+                {
+                    _native.SetTemplatePosition(ToAdPosition(o.position));
+                }
+            }
+            else
+            {
+                if (_nativeRendered != null)
+                {
+                    // A template can be rendered once; reload for a new look. (Mẫu chỉ vẽ một lần; đổi kiểu thì tải lại.)
+                    DestroyNativeOverlay();
+                    ShowNativeOverlay(o, _nativePlacement);
+                    return;
+                }
+
+                var style = BuildStyle(o);
+                if (o.position == NativeOverlayPosition.Custom)
+                {
+                    ToDp(o.screenRect, out var x, out var y, out var w, out var h);
+                    _native.RenderTemplate(style, new AdSize(w, h), x, y);
+                }
+                else
+                {
+                    _native.RenderTemplate(style, ToAdPosition(o.position));
+                }
+
+                _nativeRendered = o.Clone();
+            }
+
+            _native.Show();
+        }
+
+        static NativeTemplateStyle BuildStyle(NativeOverlayOptions o)
+        {
+            NativeTemplateTextStyle Text(Color text, Color background, NativeTemplateFontStyle font)
+            {
+                var t = new NativeTemplateTextStyle { TextColor = text, BackgroundColor = background, Style = font };
+                if (o.fontSize > 0) t.FontSize = o.fontSize;
+                return t;
+            }
+
+            return new NativeTemplateStyle
+            {
+                TemplateId = o.template == NativeTemplate.Small ? NativeTemplateId.Small : NativeTemplateId.Medium,
+                MainBackgroundColor = o.backgroundColor,
+                PrimaryText = Text(o.primaryTextColor, o.backgroundColor, NativeTemplateFontStyle.Bold),
+                SecondaryText = Text(o.secondaryTextColor, o.backgroundColor, NativeTemplateFontStyle.Normal),
+                TertiaryText = Text(o.secondaryTextColor, o.backgroundColor, NativeTemplateFontStyle.Normal),
+                CallToActionText = Text(o.callToActionTextColor, o.callToActionBackground, NativeTemplateFontStyle.Bold)
+            };
+        }
+
+        static AdPosition ToAdPosition(NativeOverlayPosition p) =>
+            p == NativeOverlayPosition.Top ? AdPosition.Top :
+            p == NativeOverlayPosition.Center ? AdPosition.Center : AdPosition.Bottom;
+
+        /// <summary>Unity pixels (bottom-left origin) → AdMob dp (top-left origin). (Đổi pixel Unity sang dp của AdMob.)</summary>
+        static void ToDp(Rect r, out int x, out int y, out int w, out int h)
+        {
+            var scale = MobileAds.Utils.GetDeviceScale();
+            if (scale <= 0f) scale = 1f;
+            x = Mathf.RoundToInt(r.xMin / scale);
+            y = Mathf.RoundToInt((Screen.height - r.yMax) / scale);
+            w = Mathf.RoundToInt(r.width / scale);
+            h = Mathf.RoundToInt(r.height / scale);
+        }
+
+        public void HideNativeOverlay() => _native?.Hide();
+
+        public void DestroyNativeOverlay()
+        {
+            _native?.Destroy();
+            _native = null;
+            _nativeRendered = null;
+        }
+
         // ------------------------------------------------------------------ misc
 
         void ReportRevenue(AdValue value, AdFormat format, ResponseInfo info, string unitId)
@@ -400,6 +537,7 @@ namespace TNGameAds.Providers
             _rewarded?.Destroy();
             _interstitial?.Destroy();
             DestroyBanner();
+            DestroyNativeOverlay();
             _rewarded = null;
             _interstitial = null;
         }

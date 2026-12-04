@@ -149,7 +149,9 @@ namespace TNGameAds.Providers
             }
         }
 
-        public bool Supports(AdFormat format) => _ctx == null || !string.IsNullOrEmpty(_ctx.Ids.Get(format));
+        // LevelPlay's Unity SDK has no native ads. (SDK Unity của LevelPlay không có quảng cáo gốc.)
+        public bool Supports(AdFormat format) =>
+            format != AdFormat.Native && (_ctx == null || !string.IsNullOrEmpty(_ctx.Ids.Get(format)));
 
         /// <summary>
         /// LevelPlay SSV: the user id becomes the dynamic user id of server-to-server rewarded callbacks.

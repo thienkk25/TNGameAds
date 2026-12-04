@@ -2,16 +2,18 @@
   "name": "com.tn.gameads",
   "version": "1.1.0",
   "displayName": "TNGameAds",
-  "description": "Provider-independent ads layer for Unity games: Rewarded, Interstitial, Banner and Ad-Free behind one simple API. Swap AdMob / LevelPlay (or your own adapter) from a config asset without touching gameplay code.\n\nLớp quảng cáo độc lập nhà cung cấp cho game Unity: Rewarded, Interstitial, Banner và Ad-Free qua một API duy nhất. Đổi AdMob / LevelPlay bằng file cấu hình, không cần sửa code gameplay.",
+  "description": "Provider-independent ads layer for Unity games: Rewarded, Interstitial, Banner, Native and Ad-Free behind one simple API. Swap AdMob / LevelPlay (or your own adapter) from a config asset without touching gameplay code.\n\nLớp quảng cáo độc lập nhà cung cấp cho game Unity: Rewarded, Interstitial, Banner, Native và Ad-Free qua một API duy nhất. Đổi AdMob / LevelPlay bằng file cấu hình, không cần sửa code gameplay.",
   "unity": "2021.3",
   "author": {
     "name": "Thien Nguyen",
     "url": "https://github.com/thienkk25"
   },
   "license": "MIT",
-  "keywords": ["ads", "admob", "levelplay", "ironsource", "rewarded", "interstitial", "banner", "monetization"],
+  "keywords": ["ads", "admob", "levelplay", "ironsource", "rewarded", "interstitial", "banner", "native", "monetization"],
   "dependencies": {
-    "com.unity.ugui": "1.0.0"
+    "com.unity.ugui": "1.0.0",
+    "com.unity.modules.unitywebrequest": "1.0.0",
+    "com.unity.modules.unitywebrequesttexture": "1.0.0"
   },
   "samples": [
     {

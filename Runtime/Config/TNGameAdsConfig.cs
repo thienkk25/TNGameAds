@@ -20,6 +20,8 @@ namespace TNGameAds
         public string interstitial = "";
         [Tooltip("Banner ad unit id. (ID quảng cáo biểu ngữ.)")]
         public string banner = "";
+        [Tooltip("Native ad unit id (AdMob native overlay). (ID quảng cáo gốc.)")]
+        public string native = "";
 
         public string Get(AdFormat format)
         {
@@ -28,6 +30,7 @@ namespace TNGameAds
                 case AdFormat.Rewarded: return rewarded;
                 case AdFormat.Interstitial: return interstitial;
                 case AdFormat.Banner: return banner;
+                case AdFormat.Native: return native;
                 default: return null;
             }
         }
@@ -134,6 +137,8 @@ namespace TNGameAds
         public bool enableRewarded = true;
         public bool enableInterstitial = true;
         public bool enableBanner = true;
+        [Tooltip("Native ads (overlay + custom). (Quảng cáo gốc.)")]
+        public bool enableNative = true;
 
         [Header("Banner")]
         public BannerPosition bannerPosition = BannerPosition.Bottom;
@@ -206,6 +211,7 @@ namespace TNGameAds
                 case AdFormat.Rewarded: return enableRewarded;
                 case AdFormat.Interstitial: return enableInterstitial;
                 case AdFormat.Banner: return enableBanner;
+                case AdFormat.Native: return enableNative;
                 default: return false;
             }
         }

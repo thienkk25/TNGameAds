@@ -35,6 +35,9 @@ namespace TNGameAds
         static string _userId;
         static bool _waitingForRemote;
         static string _pendingRemoteJson;
+        static bool _pendingNative;
+        static NativeOverlayOptions _pendingNativeOptions;
+        static string _pendingNativePlacement;
 
         // ------------------------------------------------------------------ events (sự kiện)
 
@@ -85,6 +88,9 @@ namespace TNGameAds
             _userId = null;
             _waitingForRemote = false;
             _pendingRemoteJson = null;
+            _pendingNative = false;
+            _pendingNativeOptions = null;
+            _pendingNativePlacement = null;
             OnInitialized = null;
             OnRewardedAvailabilityChanged = null;
             OnAdEvent = null;
@@ -192,6 +198,9 @@ namespace TNGameAds
 
             if (_pendingBanner) _manager.ShowBanner(_pendingBannerPosition, _pendingBannerPlacement);
             _pendingBanner = false;
+            if (_pendingNative) _manager.ShowNativeOverlay(_pendingNativeOptions, _pendingNativePlacement);
+            _pendingNative = false;
+            _pendingNativeOptions = null;
 
             _manager.Initialize(onCompleted);
         }
@@ -374,6 +383,68 @@ namespace TNGameAds
         }
 
         public static bool IsBannerRequested => _manager?.IsBannerRequested ?? _pendingBanner;
+
+        // ------------------------------------------------------------------ native (quảng cáo gốc)
+
+        /// <summary>
+        /// A. Native overlay drawn by the SDK from a template (AdMob, Mock). Call again to move / restyle it.
+        /// Safe before init or while Ad-Free. Note: it is drawn ON TOP of your Canvas.
+        /// (Quảng cáo gốc overlay do SDK vẽ theo mẫu. Gọi lại để đổi vị trí / kiểu. Luôn nằm trên Canvas.)
+        /// </summary>
+        public static void ShowNativeOverlay(NativeOverlayOptions options = null, string placement = null)
+        {
+            if (_manager == null)
+            {
+                _pendingNative = true;
+                if (options != null) _pendingNativeOptions = options.Clone();
+                _pendingNativePlacement = placement;
+                return;
+            }
+
+            _manager.ShowNativeOverlay(options, placement);
+        }
+
+        public static void HideNativeOverlay()
+        {
+            _pendingNative = false;
+            _manager?.HideNativeOverlay();
+        }
+
+        public static bool IsNativeOverlayRequested => _manager?.IsNativeOverlayRequested ?? _pendingNative;
+
+        /// <summary>
+        /// B. Loads a custom native ad (headline, body, icon...) to show in YOUR UI — see TNNativeAdView.
+        /// Needs a provider with <see cref="ICustomNativeAdProvider"/> (e.g. your own server; Mock in the Editor).
+        /// Dispose the ad when you no longer show it.
+        /// (Tải quảng cáo gốc dạng dữ liệu để hiện trong UI của bạn. Cần provider hỗ trợ, ví dụ server riêng.)
+        /// </summary>
+        public static void LoadNativeAd(string placement, Action<NativeAdResult> onCompleted)
+        {
+            if (_manager == null)
+            {
+                if (onCompleted == null) return;
+                try
+                {
+                    onCompleted(new NativeAdResult(AdShowStatus.NotInitialized, null, "TNAds is not initialized"));
+                }
+                catch (Exception e)
+                {
+                    TNAdsLog.Exception(e);
+                }
+
+                return;
+            }
+
+            _manager.LoadNativeAd(placement, onCompleted);
+        }
+
+        /// <summary>Awaitable version. (Phiên bản async/await.)</summary>
+        public static Task<NativeAdResult> LoadNativeAdAsync(string placement = null)
+        {
+            var tcs = new TaskCompletionSource<NativeAdResult>();
+            LoadNativeAd(placement, r => tcs.TrySetResult(r));
+            return tcs.Task;
+        }
 
         // ------------------------------------------------------------------ ad-free (không quảng cáo)
 
