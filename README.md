@@ -27,6 +27,7 @@ TNAds.ShowRewarded("free_coins", result =>
   - [Rewarded — Watch video (Xem video nhận thưởng)](#rewarded--watch-video-xem-video-nhận-thưởng)
   - [Interstitial (Quảng cáo toàn màn hình)](#interstitial-quảng-cáo-toàn-màn-hình)
   - [Banner (Quảng cáo biểu ngữ)](#banner-quảng-cáo-biểu-ngữ)
+  - [Native ads (Quảng cáo gốc)](#native-ads-quảng-cáo-gốc)
   - [Ad-Free / Remove Ads (Không quảng cáo)](#ad-free--remove-ads-không-quảng-cáo)
   - [async / await](#async--await)
   - [No-code components (Component không cần code)](#no-code-components-component-không-cần-code)
@@ -54,13 +55,14 @@ TNAds.ShowRewarded("free_coins", result =>
 │ Unity Game (Game Unity)                                      │
 │ Gameplay · Shop · Level · Reward System                      │
 └───────────────────────────────┬──────────────────────────────┘
-                                │  TNAds.ShowRewarded / ShowInterstitial / ShowBanner / SetAdFree
+                                │  TNAds.ShowRewarded / ShowInterstitial / ShowBanner / ShowNativeOverlay / LoadNativeAd / SetAdFree
 ┌───────────────────────────────▼──────────────────────────────┐
 │ TNGameAds                                                    │
 │ ┌────────────┐ ┌──────────────┐ ┌────────────┐ ┌───────────┐ │
 │ │ Rewarded   │ │ Interstitial │ │ Banner     │ │ Ad-Free   │ │
 │ │ Nhận thưởng│ │ Toàn màn hình│ │ Biểu ngữ   │ │ Không QC  │ │
 │ └────────────┘ └──────────────┘ └────────────┘ └───────────┘ │
+│ Native (Quảng cáo gốc): SDK overlay · your own UI            │
 │ Preload + retry · Frequency cap · Pause game · Events · ILRD │
 └───────────────────────────────┬──────────────────────────────┘
                                 │  IAdsProvider (provider-independent interface)
@@ -83,6 +85,7 @@ TNAds.ShowRewarded("free_coins", result =>
 ## Features (Tính năng)
 
 - **One API for 4 ad types** — Rewarded, Interstitial, Banner, Ad-Free. (Một API cho 4 loại: video thưởng, toàn màn hình, biểu ngữ, không quảng cáo.)
+- **Native ads, two ways** — an SDK template overlay (AdMob), or ad data for your own UI (your server / own provider). (Quảng cáo gốc theo 2 cách: overlay mẫu của SDK, hoặc dữ liệu để tự dựng giao diện.)
 - **Swap provider from config** — AdMob, LevelPlay, Mock, or your own adapter. (Đổi provider trong cấu hình.)
 - **Zero-code start** — put the config in `Resources`, ads initialize themselves before the first scene. (Tự khởi tạo, không cần code.)
 - **Auto preload + exponential retry** — ads are always loading in the background. (Tự tải trước và tự tải lại khi lỗi.)
@@ -95,7 +98,7 @@ TNAds.ShowRewarded("free_coins", result =>
 - **Works with your own server** — server-side reward verification (SSV), remote settings JSON, fallback chain to your own ads. (Hỗ trợ server riêng: xác thực phần thưởng, cấu hình từ server, chuỗi provider dự phòng.)
 - **Mock provider in the Editor** — test every flow without an SDK or internet. (Quảng cáo giả trong Editor.)
 - **Auto SDK detection** — adapters compile only when their SDK is installed, no missing-reference errors. (Tự phát hiện SDK.)
-- **No-code components** — Rewarded button, Banner spot, Interstitial trigger, Ad-Free toggle. (Component kéo-thả.)
+- **No-code components** — Rewarded button, Banner spot, Interstitial trigger, Ad-Free toggle, Native overlay spot, Native ad view. (Component kéo-thả.)
 - **Unit-tested core** (EditMode + PlayMode tests). (Lõi có unit test.)
 
 ---
@@ -348,6 +351,128 @@ TNAds.HideBanner();
 - Ignored while Ad-Free. (Bị bỏ qua khi đã Ad-Free.)
 - Or tick **Show Banner On Start** in the config. (Hoặc tick Show Banner On Start trong cấu hình.)
 
+### Native ads (Quảng cáo gốc)
+
+Native ads match the look of your game. TNGameAds supports two kinds — pick what fits.
+(Quảng cáo gốc hoà vào giao diện game. TNGameAds hỗ trợ 2 kiểu — chọn kiểu phù hợp.)
+
+| | **A. Native overlay** (Overlay) | **B. Custom native** (Tự thiết kế) |
+|---|---|---|
+| Who draws it (Ai vẽ) | The SDK, from a template (Small / Medium) (SDK vẽ theo mẫu) | **Your** Canvas UI (UI của bạn) |
+| Providers | AdMob, Mock | Your own provider / server, Mock (provider riêng / server riêng) |
+| Revenue (Doanh thu) | AdMob ads | Your own campaigns, cross-promo, direct deals (quảng cáo riêng, quảng bá chéo) |
+| API | `TNAds.ShowNativeOverlay` / `TNNativeAdSpot` | `TNAds.LoadNativeAd` / `TNNativeAdView` |
+
+> LevelPlay has no native ads in its Unity SDK; with LevelPlay, A and B do nothing (B returns `Disabled`). Combine providers with the [fallback chain](#4-fallback-chain-chuỗi-provider-dự-phòng) if you need both.
+> (LevelPlay không có quảng cáo gốc trong SDK Unity; với LevelPlay, A và B không làm gì. Kết hợp provider bằng chuỗi dự phòng nếu cần.)
+
+**Ad unit id:** fill **Native** in the provider profile (AdMob: a *Native advanced* ad unit). Test Mode uses Google's test native unit.
+(Điền ID **Native** trong profile của provider — AdMob: ad unit *Native advanced*. Test Mode dùng ID test của Google.)
+
+#### A. Native overlay (Quảng cáo gốc overlay)
+
+```csharp
+// Bottom of the screen, medium template (Cuối màn hình, mẫu vừa)
+TNAds.ShowNativeOverlay();
+
+// Small template at the top, with your colors (Mẫu nhỏ ở trên, màu của bạn)
+TNAds.ShowNativeOverlay(new NativeOverlayOptions
+{
+    template = NativeTemplate.Small,
+    position = NativeOverlayPosition.Top,
+    backgroundColor = new Color(0.12f, 0.12f, 0.18f),
+    primaryTextColor = Color.white,
+    callToActionBackground = new Color(1f, 0.6f, 0f),
+}, "main_menu");
+
+TNAds.HideNativeOverlay();
+```
+
+Without code: add **Native Overlay Spot** (`TNNativeAdSpot`) to an empty `RectTransform` in your Canvas — the ad is placed over that rect, follows it when it moves, and hides when the object is disabled.
+(Không cần code: thêm **Native Overlay Spot** vào một `RectTransform` trống trong Canvas — quảng cáo nằm đúng vùng đó, đi theo khi rect di chuyển và ẩn khi tắt object.)
+
+- Like the banner: safe before init, ignored while Ad-Free, retried with backoff on no fill. (Giống banner: gọi trước init vẫn an toàn, bỏ qua khi Ad-Free, tự tải lại khi lỗi.)
+- Call `ShowNativeOverlay` again to move it; changing the style reloads the ad. (Gọi lại để di chuyển; đổi kiểu sẽ tải lại quảng cáo.)
+- ⚠️ The overlay is a native view **on top of** Unity — your Canvas can't cover it. Hide it before opening popups. (Overlay nằm **trên** Unity — Canvas không che được nó. Ẩn nó trước khi mở popup.)
+
+#### B. Custom native — your own UI (Quảng cáo gốc tự thiết kế)
+
+No code (Không cần code): build your ad card in the Canvas, add **Native Ad View** (`TNNativeAdView`) and drag in:
+(Dựng thẻ quảng cáo trong Canvas, thêm **Native Ad View** rồi kéo vào:)
+
+| Field | Meaning (Ý nghĩa) |
+|---|---|
+| `contentRoot` | Child object shown only while an ad is loaded. (Object con chỉ hiện khi có quảng cáo.) |
+| `headlineText`, `bodyText`, `callToActionText`, `advertiserText` | UI `Text`. For **TextMeshPro**, use `onHeadline` / `onBody` / `onCallToAction` / `onAdvertiser` → `TMP_Text.text`. (Dùng TMP thì nối các sự kiện chuỗi.) |
+| `iconImage`, `mainImage` | `RawImage`, downloaded from the ad's URLs. (Ảnh tải từ URL của quảng cáo.) |
+| `clickTargets` | Buttons that open the ad (CTA button, whole card). (Các nút mở quảng cáo.) |
+| `refreshSeconds` | Load a new ad every N seconds and retry after no fill. 0 = off. (Làm mới sau N giây.) |
+| `onAdLoaded`, `onNoAd` | UnityEvents, e.g. hide the slot when there's no ad. (Ví dụ ẩn ô khi không có quảng cáo.) |
+
+It loads on enable, records the impression when shown, opens the click URL, and clears itself when Ad-Free or disabled.
+(Tự tải khi bật, ghi lượt hiển thị khi hiện, mở link khi bấm, tự gỡ khi Ad-Free hoặc tắt object.)
+
+In code (Bằng code):
+
+```csharp
+TNNativeAd _ad;
+
+void ShowShopCard()
+{
+    TNAds.LoadNativeAd("shop_card", result =>
+    {
+        if (!result.IsLoaded) { card.SetActive(false); return; }  // NotReady, BlockedByAdFree, Disabled...
+        _ad = result.Ad;
+        title.text = _ad.Data.headline;
+        body.text  = _ad.Data.body;
+        cta.text   = _ad.Data.callToAction;
+        card.SetActive(true);
+        _ad.RecordImpression();                       // it is on screen (đang hiển thị)
+    });
+}
+
+public void OnCardClicked() => _ad?.PerformClick();  // pings click URLs + opens clickUrl (gọi tracking + mở link)
+void OnDestroy() => _ad?.Dispose();                   // always release (luôn giải phóng)
+```
+
+**Serving native ads from your own server (Quảng cáo gốc từ server riêng)** — implement `ICustomNativeAdProvider` in your provider and fill a `NativeAdData` from your API. TNGameAds pings `impressionTrackingUrls` / `clickTrackingUrls` and opens `clickUrl` for you.
+(Implement `ICustomNativeAdProvider` trong provider của bạn và điền `NativeAdData` từ API. TNGameAds tự gọi URL tracking và mở `clickUrl`.)
+
+```csharp
+public sealed class HouseAdsProvider : IAdsProvider, ICustomNativeAdProvider
+{
+    AdsProviderContext _ctx;
+    // ... IAdsProvider members (see "Writing your own provider adapter") ...
+
+    public void LoadNativeAd(string placement, Action<NativeAdData, string> onCompleted)
+    {
+        var url = "https://ads.example.com/native?placement=" + placement + "&user=" + _ctx.UserId;
+        var request = UnityWebRequest.Get(url);
+        request.SendWebRequest().completed += _ =>
+        {
+            if (request.result == UnityWebRequest.Result.Success && request.downloadHandler.text.Length > 2)
+                // Server JSON uses the NativeAdData field names (JSON dùng tên trường của NativeAdData):
+                // {"id":"c1","headline":"…","body":"…","callToAction":"Play","iconUrl":"…","imageUrl":"…",
+                //  "clickUrl":"https://…","impressionTrackingUrls":["…"],"clickTrackingUrls":["…"]}
+                onCompleted(JsonUtility.FromJson<NativeAdData>(request.downloadHandler.text), null);
+            else
+                onCompleted(null, request.error ?? "no fill");
+            request.Dispose();
+        };
+    }
+
+    public void OnNativeImpression(NativeAdData ad) { /* optional extra logging (ghi log thêm, tuỳ chọn) */ }
+    public void OnNativeClick(NativeAdData ad) { }
+    public void DestroyNativeAd(NativeAdData ad) { }
+}
+```
+
+With a fallback chain (`house > admob`), `LoadNativeAd` tries each provider that implements `ICustomNativeAdProvider`, and the overlay tries each one that implements `INativeOverlayProvider`. `result.Ad.ProviderId` tells which one served.
+(Với chuỗi dự phòng, `LoadNativeAd` thử lần lượt provider có `ICustomNativeAdProvider`, overlay thử provider có `INativeOverlayProvider`. `result.Ad.ProviderId` cho biết provider nào phục vụ.)
+
+> ℹ️ AdMob's Unity plugin only offers native **templates** (A), not raw assets — so B with AdMob ads isn't possible. Check your network's policy (e.g. the "Ad" label) when you draw your own native UI.
+> (Plugin Unity của AdMob chỉ có native dạng **mẫu** (A), không trả dữ liệu thô — nên B không dùng được với quảng cáo AdMob. Khi tự vẽ UI, hãy tuân thủ chính sách của mạng quảng cáo, ví dụ nhãn "Ad".)
+
 ### Ad-Free / Remove Ads (Không quảng cáo)
 
 ```csharp
@@ -370,6 +495,7 @@ TNAds.OnAdFreeChanged += adFree => removeAdsButton.SetActive(!adFree);
 |---|---|---|
 | Interstitial | Shown (Hiện) | Blocked → `BlockedByAdFree` (Bị chặn) |
 | Banner | Shown when requested (Hiện khi yêu cầu) | Destroyed (Huỷ) |
+| Native (overlay / custom) | Shown when requested (Hiện khi yêu cầu) | Destroyed / `BlockedByAdFree` (Huỷ / bị chặn) |
 | Rewarded | Shown (Hiện) | Still shown — the player chooses to watch. With **Ad Free Grants Rewards Instantly**, the reward is given without an ad. (Vẫn hiện vì người chơi tự chọn xem. Bật tuỳ chọn để nhận thưởng ngay không cần xem.) |
 
 Use your own save system / cloud save (Dùng hệ thống save riêng):
@@ -411,6 +537,8 @@ Add them from `Add Component > TNGameAds`. (Thêm từ `Add Component > TNGameAd
 | **Banner Spot** (`TNBannerSpot`) | Shows the banner while the GameObject is active, hides it when disabled. (Hiện banner khi object bật, ẩn khi tắt.) |
 | **Interstitial Trigger** (`TNInterstitialTrigger`) | Call `Show()` from any UnityEvent; `onClosed` always fires. (Gọi `Show()` từ UnityEvent; `onClosed` luôn được gọi.) |
 | **Ad-Free Toggle** (`TNAdFreeToggle`) | `Grant()` from your IAP event, hides objects (like the Remove Ads button) once Ad-Free. (Gọi `Grant()` khi mua xong, tự ẩn nút Xoá quảng cáo.) |
+| **Native Overlay Spot** (`TNNativeAdSpot`) | Native overlay placed over this RectTransform while active. (Native overlay đặt đúng vùng RectTransform khi object bật.) |
+| **Native Ad View** (`TNNativeAdView`) | Fills your own UI with a custom native ad. (Đổ quảng cáo gốc vào UI của bạn.) |
 
 ### Events, analytics and revenue (Sự kiện, analytics và doanh thu)
 
@@ -493,12 +621,12 @@ TNAds.OpenDebugger(); // AdMob Ad Inspector / LevelPlay Test Suite
 | Use Mock In Editor | ✔ | Use simulated ads in the Editor. (Dùng quảng cáo giả trong Editor.) |
 | Test Mode | ✔ | Test ads. **Turn off before release.** (Quảng cáo test — **tắt trước khi phát hành**.) |
 | Test Device Ids | – | Devices that always get test ads (AdMob). (Thiết bị luôn nhận quảng cáo test.) |
-| Provider ad unit ids | – | Per provider, per platform: App Key, Rewarded, Interstitial, Banner. (ID theo provider và nền tảng.) |
+| Provider ad unit ids | – | Per provider, per platform: App Key, Rewarded, Interstitial, Banner, Native. (ID theo provider và nền tảng.) |
 | Auto Initialize | ✔ | Start before the first scene. (Tự khởi tạo trước scene đầu.) |
 | Wait For Remote Settings | ✘ | Auto-initialize waits for `TNAds.ApplyRemoteSettings(json)`. (Chờ cấu hình từ server.) |
 | Remote Settings Timeout | 5 s | Then start with the local config. (Hết thời gian thì dùng cấu hình local.) |
 | Show Banner On Start | ✘ | Show the banner as soon as ready. (Tự hiện banner khi sẵn sàng.) |
-| Enable Rewarded / Interstitial / Banner | ✔ | Turn a format on/off. (Bật/tắt từng loại.) |
+| Enable Rewarded / Interstitial / Banner / Native | ✔ | Turn a format on/off. (Bật/tắt từng loại.) |
 | Banner Position | Bottom | Default banner position. (Vị trí banner mặc định.) |
 | Adaptive Banner | ✔ | Full-width adaptive banner. (Banner co giãn toàn chiều ngang.) |
 | Interstitial Cooldown | 30 s | Minimum time between interstitials. (Thời gian tối thiểu giữa 2 interstitial.) |
@@ -775,7 +903,7 @@ Rules for adapters (Quy tắc cho adapter):
 3. Don't retry loads yourself — report `OnAdLoadFailed`, TNGameAds retries with backoff. (Không tự retry.)
 4. Report `OnAdRevenuePaid` with the value in currency units. (Báo doanh thu theo đơn vị tiền.)
 5. Optionally report the SDK reward with `ctx.Listener.OnAdRewarded(...)` before finishing. (Tuỳ chọn: báo phần thưởng SDK.)
-6. Optional interfaces (Interface tuỳ chọn): `IServerSideVerificationProvider` (SSV), `IAdFormatSupport` (skip formats in a fallback chain / bỏ qua loại không hỗ trợ), `IPrivacyOptionsProvider`, `IDisposable`.
+6. Optional interfaces (Interface tuỳ chọn): `IServerSideVerificationProvider` (SSV), `IAdFormatSupport` (skip formats in a fallback chain / bỏ qua loại không hỗ trợ), `IPrivacyOptionsProvider`, `INativeOverlayProvider`, `ICustomNativeAdProvider` (native ads / quảng cáo gốc), `IDisposable`.
 7. `ctx.UserId` holds the id from `TNAds.SetUserId` at init time. (`ctx.UserId` là ID người chơi lúc khởi tạo.)
 
 Put your adapter in its own assembly with a `defineConstraints` entry so it compiles only when the SDK is present — see `Runtime/Providers/AdMob/TNGameAds.AdMob.asmdef`.
@@ -792,6 +920,7 @@ With **Use Mock In Editor** on, Play mode uses the Mock provider (Bật Use Mock
 - Rewarded: a countdown, then **Claim reward (Nhận thưởng)** or **Close early (Đóng sớm)**.
 - Interstitial: a full-screen panel with **Close (Đóng)**.
 - Banner: a bar at the top/bottom.
+- Native: a colored card for the overlay; `LoadNativeAd` returns `MockAdsProvider.SampleNativeAd` (edit it to preview your layout). (Native: thẻ màu cho overlay; `LoadNativeAd` trả về `SampleNativeAd` — sửa để xem thử layout.)
 
 Simulate no-fill or slow loading (Giả lập không có quảng cáo hoặc tải chậm):
 
@@ -822,6 +951,8 @@ Run the package tests (Chạy test của package): add `"testables": ["com.tn.ga
 | `ShowInterstitialAsync(string placement)` | `Task<AdResult>` |
 | `IsInterstitialReady`, `CanShowInterstitial` | Loaded / loaded and not capped. (Đã tải / đã tải và không bị giới hạn.) |
 | `ShowBanner(BannerPosition? position = null, string placement = null)`, `HideBanner()`, `IsBannerRequested` | Banner. |
+| `ShowNativeOverlay(NativeOverlayOptions options = null, string placement = null)`, `HideNativeOverlay()`, `IsNativeOverlayRequested` | A. Native overlay. (Quảng cáo gốc overlay.) |
+| `LoadNativeAd(string placement, Action<NativeAdResult>)`, `LoadNativeAdAsync(string placement)` | B. Custom native → `TNNativeAd` (`Data`, `RecordImpression()`, `PerformClick()`, `Dispose()`). (Quảng cáo gốc tự thiết kế.) |
 | `IsAdFree`, `SetAdFree(bool)`, `SetAdFreeStorage(IAdFreeStorage)` | Ad-Free. |
 | `SetConsent(bool)`, `SetDoNotSell(bool)` | Privacy. (Quyền riêng tư.) |
 | `IsPrivacyOptionsRequired`, `ShowPrivacyOptions(Action<string>)` | AdMob UMP privacy form. |
@@ -843,6 +974,9 @@ Run the package tests (Chạy test của package): add `"testables": ["com.tn.ga
 | `IPrivacyOptionsProvider` | Provider privacy form. (Form quyền riêng tư.) |
 | `IServerSideVerificationProvider` | Receives user id + custom data for SSV. (Nhận user id và custom data cho SSV.) |
 | `IAdFormatSupport` | Tells the fallback chain which formats a provider can serve. (Báo loại quảng cáo provider phục vụ được.) |
+| `INativeOverlayProvider` | Native overlay drawn by the SDK. (Native overlay do SDK vẽ.) |
+| `ICustomNativeAdProvider` | Native ad data for your own UI, e.g. from your server. (Dữ liệu quảng cáo gốc, ví dụ từ server riêng.) |
+| `TNNativeAd.UrlPinger`, `TNNativeAd.UrlOpener` | Replace how tracking URLs are sent / click URLs opened. (Thay cách gửi tracking / mở link.) |
 | `CompositeAdsProvider` | Fallback chain over several providers. (Chuỗi provider dự phòng.) |
 | `AdsManager` | The core logic, usable without the static facade (e.g. in tests or DI). (Lõi logic, dùng được không qua lớp tĩnh.) |
 
@@ -890,6 +1024,13 @@ TNGameAds restores the previous value when the ad closes. If your game changes `
 TNGameAds placements are analytics labels. To also send them to LevelPlay, create the same placement names in the dashboard and set `LevelPlayAdsProvider.PassPlacementToSdk = true`.
 (Placement của TNGameAds dùng cho analytics. Muốn gửi sang LevelPlay, tạo placement trùng tên trên dashboard và bật `PassPlacementToSdk`.)
 
+**The native overlay covers my popup (Native overlay che popup)**
+It is a native view above Unity. Call `TNAds.HideNativeOverlay()` (or disable the `TNNativeAdSpot`) while the popup is open.
+(Overlay là view native nằm trên Unity. Ẩn nó khi mở popup.)
+
+**`LoadNativeAd` returns `Disabled` (Trả về Disabled)**
+The provider has no custom native ads (AdMob, LevelPlay), or **Enable Native** is off. Use your own provider for B. (Provider không hỗ trợ hoặc đã tắt Enable Native.)
+
 **Enter Play Mode Options with domain reload off (Tắt Domain Reload)**
 Supported — static state is reset on every Play. (Được hỗ trợ.)
 
@@ -902,11 +1043,12 @@ com.tn.gameads/
 ├── package.json
 ├── Runtime/                         TNGameAds.asmdef  (no SDK references / không phụ thuộc SDK)
 │   ├── TNAds.cs                     static facade used by games (lớp tĩnh cho game)
-│   ├── Core/                        IAdsProvider, AdResult, enums, registry
+│   ├── Core/                        IAdsProvider, AdResult, NativeAds, enums, registry
 │   ├── Config/                      TNGameAdsConfig (ScriptableObject)
 │   ├── Services/                    AdFreeService, InterstitialPolicy
 │   ├── Internal/                    AdsManager (core logic), runner, logger
-│   ├── Components/                  Rewarded Button, Banner Spot, Interstitial Trigger, Ad-Free Toggle
+│   ├── Components/                  Rewarded Button, Banner Spot, Interstitial Trigger, Ad-Free Toggle,
+│   │                                Native Overlay Spot, Native Ad View
 │   └── Providers/
 │       ├── Composite/               fallback chain (chuỗi dự phòng)
 │       ├── Mock/                    Editor simulation (giả lập)

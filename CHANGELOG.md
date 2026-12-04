@@ -12,8 +12,13 @@ All notable changes to this package are documented here. Format: [Keep a Changel
 - Fallback chain: config `fallbackProviders`, `CompositeAdsProvider` (load / show / banner waterfall). (Chuỗi provider dự phòng.)
 - Optional adapter interfaces `IServerSideVerificationProvider`, `IAdFormatSupport`; listener `OnAdRewarded`. (Interface tuỳ chọn cho adapter.)
 - README section "Using your own server". (Mục README "Dùng server riêng".)
+- Native ads (Quảng cáo gốc):
+  - A. Native overlay: `TNAds.ShowNativeOverlay` / `HideNativeOverlay`, `NativeOverlayOptions` (template, position, colors), AdMob `NativeOverlayAd`, `TNNativeAdSpot` component. (Overlay mẫu của SDK.)
+  - B. Custom native: `TNAds.LoadNativeAd` / `LoadNativeAdAsync` → `TNNativeAd` (impression / click tracking, click URL), `ICustomNativeAdProvider` for your own server, `TNNativeAdView` component. (Dữ liệu để tự dựng UI.)
+  - Config `enableNative` + `native` ad unit id; Mock overlay + `MockAdsProvider.SampleNativeAd`; native in the fallback chain. (Cấu hình, Mock, chuỗi dự phòng.)
 
 ### Changed (Thay đổi)
+- Package now depends on the built-in `unitywebrequest` / `unitywebrequesttexture` modules (native tracking and images). (Phụ thuộc module built-in cho native.)
 - `TNAds.Initialize` now works on a runtime copy of the config; read the live settings from `TNAds.Config`. (Khởi tạo dùng bản sao cấu hình.)
 - Adapters that implement `IAdsProviderListener` must add `OnAdRewarded` (only relevant if you implemented the listener yourself). (Ai tự implement listener cần thêm `OnAdRewarded`.)
 
