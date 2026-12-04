@@ -12,7 +12,8 @@ namespace TNGameAds.Providers
     /// Adapter for the Google Mobile Ads (AdMob) Unity plugin, v9+ API.
     /// (Adapter cho Google Mobile Ads — AdMob.)
     /// </summary>
-    public sealed class AdMobAdsProvider : IAdsProvider, IPrivacyOptionsProvider, IDisposable
+    public sealed class AdMobAdsProvider : IAdsProvider, IPrivacyOptionsProvider, IServerSideVerificationProvider,
+        IAdFormatSupport, IDisposable
     {
         // Google's official sample ad units, used when testMode is on. (ID test chính thức của Google.)
 #if UNITY_IOS
@@ -35,6 +36,8 @@ namespace TNGameAds.Providers
         BannerPosition _bannerPosition;
         string _bannerPlacement;
         string _fullscreenPlacement;
+        string _ssvUserId;
+        string _ssvCustomData;
 
         public string Id => AdsProviderIds.AdMob;
 
@@ -58,6 +61,7 @@ namespace TNGameAds.Providers
         public void Initialize(AdsProviderContext context, Action<bool, string> onCompleted)
         {
             _ctx = context;
+            _ssvUserId = context.UserId;
             // Every SDK callback below is marshalled with _ctx.Post, so the SDK may raise them on any thread.
             // (Mọi callback đều qua _ctx.Post nên SDK gọi từ luồng nào cũng được.)
             ApplyRequestConfiguration();
@@ -135,6 +139,18 @@ namespace TNGameAds.Providers
             // AdMob reads GDPR / US-state consent from UMP (IAB TCF / GPP strings); manual flags are ignored.
             // (AdMob lấy đồng ý từ UMP; cờ thủ công không dùng.)
             if (_ctx != null) ApplyRequestConfiguration();
+        }
+
+        public bool Supports(AdFormat format) => _ctx == null || _ctx.Config.testMode || !string.IsNullOrEmpty(_ctx.Ids.Get(format));
+
+        /// <summary>
+        /// AdMob SSV: user id + custom data are sent to the callback URL set on the rewarded ad unit in the AdMob console.
+        /// (AdMob SSV: user id và custom data được gửi tới callback URL cấu hình trên ad unit.)
+        /// </summary>
+        public void SetServerSideVerification(string userId, string customData)
+        {
+            _ssvUserId = userId;
+            _ssvCustomData = customData;
         }
 
         public bool IsPrivacyOptionsRequired =>
@@ -254,7 +270,23 @@ namespace TNGameAds.Providers
                 _ctx.Delay(0.5f, () => Finish(earned ? AdShowStatus.Completed : AdShowStatus.Cancelled, null));
             });
 
-            ad.Show(_ => _ctx.Post(() => earned = true));
+            if (_ssvUserId != null || _ssvCustomData != null)
+            {
+                ad.SetServerSideVerificationOptions(new ServerSideVerificationOptions
+                {
+                    UserId = _ssvUserId ?? string.Empty,
+                    CustomData = _ssvCustomData ?? string.Empty
+                });
+            }
+
+            _ssvCustomData = null; // custom data is per show (dữ liệu tuỳ chỉnh chỉ dùng cho 1 lần hiển thị)
+
+            ad.Show(reward => _ctx.Post(() =>
+            {
+                earned = true;
+                if (reward != null)
+                    _ctx.Listener.OnAdRewarded(AdFormat.Rewarded, new AdReward(reward.Type, reward.Amount));
+            }));
         }
 
         void ShowInterstitial(string placement, Action<AdShowStatus, string> onFinished)

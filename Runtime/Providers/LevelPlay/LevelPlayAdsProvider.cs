@@ -11,7 +11,7 @@ namespace TNGameAds.Providers
     /// Uses the per-ad impression / LevelPlayPrivacySettings APIs on 9.7.1+ and the older global ones before.
     /// (Adapter cho Unity LevelPlay 9.x — mediation nhiều mạng quảng cáo.)
     /// </summary>
-    public sealed class LevelPlayAdsProvider : IAdsProvider, IDisposable
+    public sealed class LevelPlayAdsProvider : IAdsProvider, IServerSideVerificationProvider, IAdFormatSupport, IDisposable
     {
         /// <summary>
         /// Pass TNGameAds placement names to LevelPlay. Enable only if the same placements exist in your
@@ -36,6 +36,9 @@ namespace TNGameAds.Providers
         AdFormat _showFormat;
         string _showPlacement;
         bool _earned;
+        bool _initialized;
+        string _appliedUserId;
+        bool _warnedCustomData;
 
         public string Id => AdsProviderIds.LevelPlay;
 
@@ -66,13 +69,16 @@ namespace TNGameAds.Providers
             LevelPlay.OnImpressionDataReady -= HandleImpression;
             LevelPlay.OnImpressionDataReady += HandleImpression;
 #endif
-            LevelPlay.Init(appKey);
+            // The user id is sent with LevelPlay server-to-server rewarded callbacks. (User id gửi kèm callback S2S.)
+            _appliedUserId = string.IsNullOrEmpty(_ctx.UserId) ? null : _ctx.UserId;
+            LevelPlay.Init(appKey, _appliedUserId);
         }
 
         void HandleInitSuccess(LevelPlayConfiguration _) => _ctx.Post(() =>
         {
             if (_ctx.Config.testMode) LevelPlay.ValidateIntegration();
             CreateFullscreenAds();
+            _initialized = true;
             var cb = _onInit;
             _onInit = null;
             cb?.Invoke(true, null);
@@ -96,7 +102,12 @@ namespace TNGameAds.Providers
                 _rewarded.OnAdDisplayed += _ => _ctx.Post(() => _ctx.Listener.OnAdOpened(AdFormat.Rewarded, _showPlacement));
                 _rewarded.OnAdClicked += _ => _ctx.Post(() => _ctx.Listener.OnAdClicked(AdFormat.Rewarded, _showPlacement));
                 _rewarded.OnAdDisplayFailed += (_, e) => _ctx.Post(() => FinishShow(AdFormat.Rewarded, AdShowStatus.Failed, Describe(e)));
-                _rewarded.OnAdRewarded += (_, __) => _ctx.Post(() => _earned = true);
+                _rewarded.OnAdRewarded += (_, reward) => _ctx.Post(() =>
+                {
+                    _earned = true;
+                    if (reward != null)
+                        _ctx.Listener.OnAdRewarded(AdFormat.Rewarded, new AdReward(reward.Name, reward.Amount));
+                });
                 _rewarded.OnAdClosed += _ => _ctx.Post(OnRewardedClosed);
 #if TNGAMEADS_LEVELPLAY_NEW_API
                 _rewarded.OnAdImpressionDataReady += HandleImpression;
@@ -136,6 +147,24 @@ namespace TNGameAds.Providers
                     _ctx.Warn($"LevelPlay {format} ad unit id is empty — {format} ads are off.");
                     break;
             }
+        }
+
+        public bool Supports(AdFormat format) => _ctx == null || !string.IsNullOrEmpty(_ctx.Ids.Get(format));
+
+        /// <summary>
+        /// LevelPlay SSV: the user id becomes the dynamic user id of server-to-server rewarded callbacks.
+        /// LevelPlay has no per-show custom data. (LevelPlay: user id dùng cho callback S2S; không có custom data.)
+        /// </summary>
+        public void SetServerSideVerification(string userId, string customData)
+        {
+            if (!string.IsNullOrEmpty(customData) && !_warnedCustomData)
+            {
+                _warnedCustomData = true;
+                _ctx?.Warn("LevelPlay does not support per-show custom data for server callbacks; only the user id is sent.");
+            }
+
+            if (!_initialized || string.IsNullOrEmpty(userId) || userId == _appliedUserId) return;
+            if (LevelPlay.SetDynamicUserId(userId)) _appliedUserId = userId;
         }
 
         public bool IsReady(AdFormat format)

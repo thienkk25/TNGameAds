@@ -9,7 +9,7 @@ namespace TNGameAds
     /// test every flow — reward, cancel, no-fill — without any SDK or internet.
     /// (Provider giả cho Editor: vẽ overlay đơn giản để test mọi luồng mà không cần SDK hay mạng.)
     /// </summary>
-    public sealed class MockAdsProvider : IAdsProvider, IDisposable
+    public sealed class MockAdsProvider : IAdsProvider, IServerSideVerificationProvider, IDisposable
     {
         /// <summary>Seconds to "load" an ad. (Thời gian giả lập tải.)</summary>
         public static float LoadSeconds = 1f;
@@ -17,6 +17,9 @@ namespace TNGameAds
         public static float FillRate = 1f;
         /// <summary>Seconds before the rewarded "Claim" button appears. (Số giây trước khi được nhận thưởng.)</summary>
         public static float RewardedSeconds = 3f;
+        /// <summary>Reward reported when a mock rewarded ad completes. (Phần thưởng giả lập.)</summary>
+        public static string RewardType = "coins";
+        public static double RewardAmount = 1;
 
         AdsProviderContext _ctx;
         bool _rewardedReady;
@@ -67,7 +70,12 @@ namespace TNGameAds
             else _interstitialReady = false;
 
             _ctx.Listener.OnAdOpened(format, placement);
-            _overlay.ShowFullscreen(format, placement, RewardedSeconds, status => _ctx.Post(() => onFinished(status, "mock")));
+            _overlay.ShowFullscreen(format, placement, RewardedSeconds, status => _ctx.Post(() =>
+            {
+                if (format == AdFormat.Rewarded && status == AdShowStatus.Completed)
+                    _ctx.Listener.OnAdRewarded(format, new AdReward(RewardType, RewardAmount));
+                onFinished(status, "mock");
+            }));
         }
 
         public void ShowBanner(BannerPosition position, string placement)
@@ -89,6 +97,9 @@ namespace TNGameAds
             _ctx?.Log($"Mock privacy: consent={privacy.HasConsent}, doNotSell={privacy.DoNotSell}, child={privacy.ChildDirected}");
 
         public void OpenDebugger() => _ctx?.Log("Mock provider has no debugger.");
+
+        public void SetServerSideVerification(string userId, string customData) =>
+            _ctx?.Log($"Mock SSV: userId={userId}, customData={customData}");
 
         public void Dispose()
         {

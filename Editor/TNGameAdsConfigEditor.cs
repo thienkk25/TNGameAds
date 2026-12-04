@@ -86,6 +86,19 @@ namespace TNGameAds.Editor
                 EditorGUILayout.HelpBox($"'{providerId}' is selected but {sdk.DisplayName} is not installed — ads will be disabled on device. " +
                                         "(Đã chọn provider nhưng chưa cài SDK.)", MessageType.Error);
 
+            if (config.fallbackProviders != null && config.fallbackProviders.Count > 0)
+            {
+                EditorGUILayout.HelpBox("Fallback chain (Chuỗi dự phòng): " + string.Join(" > ", config.ResolveProviderChainForDevice()),
+                    MessageType.None);
+                foreach (var id in config.fallbackProviders)
+                {
+                    var fb = TNGameAdsSdkDetector.All.FirstOrDefault(x => x.ProviderId == id);
+                    if (fb.ProviderId != null && !fb.Installed)
+                        EditorGUILayout.HelpBox($"Fallback '{id}': {fb.DisplayName} is not installed — it will be skipped. " +
+                                                "(Provider dự phòng chưa cài SDK, sẽ bị bỏ qua.)", MessageType.Warning);
+                }
+            }
+
             if (providerId == AdsProviderIds.AdMob)
                 EditorGUILayout.HelpBox("AdMob: also set your App ID in Assets > Google Mobile Ads > Settings. " +
                                         "(AdMob: nhớ điền App ID trong Google Mobile Ads Settings.)", MessageType.Info);

@@ -34,6 +34,9 @@ namespace TNGameAds
         string _bannerPlacement = "banner";
         bool _lastRewardedReady;
         bool _disposed;
+        string _userId;
+        AdsProviderContext _context;
+        AdReward _currentReward;
         readonly List<Action<bool>> _initCallbacks = new List<Action<bool>>();
 
         public event Action<bool> InitCompleted;
@@ -77,6 +80,8 @@ namespace TNGameAds
         public InterstitialPolicy InterstitialPolicy => _policy;
         public bool IsShowingFullscreenAd => _showingFullscreen;
         public bool IsBannerRequested => _bannerWanted;
+        public string UserId => _userId;
+        public TNGameAdsConfig Config => _config;
 
         public bool IsRewardedReady
         {
@@ -119,8 +124,9 @@ namespace TNGameAds
             if (_disposed) return;
             State = AdsInitState.Initializing;
             _initAttempts++;
-            var ids = _config.GetProfile(_provider.Id).Current;
-            var context = new AdsProviderContext(_config, ids, this, _scheduler, _privacy);
+            var ids = _config.FindProfile(_provider.Id)?.Current;
+            var context = new AdsProviderContext(_config, ids, this, _scheduler, _privacy, _userId);
+            _context = context;
             var done = false;
             TNAdsLog.Info($"Initializing provider '{_provider.Id}' (attempt {_initAttempts})...");
 
@@ -181,13 +187,14 @@ namespace TNGameAds
 
         // ------------------------------------------------------------------ full-screen
 
-        public void ShowRewarded(string placement, Action<AdResult> onFinished) =>
-            ShowFullscreen(AdFormat.Rewarded, placement, onFinished);
+        /// <param name="customData">Sent to your server with the SSV callback (AdMob). (Dữ liệu gửi kèm callback SSV.)</param>
+        public void ShowRewarded(string placement, Action<AdResult> onFinished, string customData = null) =>
+            ShowFullscreen(AdFormat.Rewarded, placement, onFinished, customData);
 
         public void ShowInterstitial(string placement, Action<AdResult> onFinished) =>
-            ShowFullscreen(AdFormat.Interstitial, placement, onFinished);
+            ShowFullscreen(AdFormat.Interstitial, placement, onFinished, null);
 
-        void ShowFullscreen(AdFormat format, string placement, Action<AdResult> onFinished)
+        void ShowFullscreen(AdFormat format, string placement, Action<AdResult> onFinished, string customData)
         {
             placement = string.IsNullOrEmpty(placement) ? DefaultPlacement : placement;
             Emit(AdEventType.ShowRequested, format, placement);
@@ -246,7 +253,10 @@ namespace TNGameAds
                 return;
             }
 
+            if (format == AdFormat.Rewarded) ApplyServerSideVerification(customData);
+
             _showingFullscreen = true;
+            _currentReward = default;
             if (_config.pauseGameDuringAds) _pauser.Pause();
             SafeInvoke(FullscreenAdStateChanged, true);
             NotifyRewardedAvailability();
@@ -294,7 +304,9 @@ namespace TNGameAds
                 Emit(AdEventType.ShowFailed, format, placement, message);
             }
 
-            Deliver(onFinished, new AdResult(format, placement, status, message));
+            var reward = status == AdShowStatus.Rewarded ? _currentReward : default;
+            _currentReward = default;
+            Deliver(onFinished, new AdResult(format, placement, status, message, reward));
             RequestLoad(format);
             NotifyRewardedAvailability();
         }
@@ -460,6 +472,11 @@ namespace TNGameAds
         void IAdsProviderListener.OnAdClicked(AdFormat format, string placement) =>
             Emit(AdEventType.Clicked, format, placement);
 
+        void IAdsProviderListener.OnAdRewarded(AdFormat format, AdReward reward)
+        {
+            if (_showingFullscreen && format == AdFormat.Rewarded) _currentReward = reward;
+        }
+
         void IAdsProviderListener.OnAdRevenuePaid(AdRevenue revenue)
         {
             TNAdsLog.Info($"Revenue: {revenue}");
@@ -478,6 +495,49 @@ namespace TNGameAds
                 RequestLoad(AdFormat.Rewarded);
             }
 
+            NotifyRewardedAvailability();
+        }
+
+        // ------------------------------------------------------------------ server (SSV / remote settings)
+
+        /// <summary>
+        /// Player id for server-side reward verification. Safe before or after init.
+        /// (ID người chơi cho xác thực phần thưởng phía server; gọi trước hay sau init đều được.)
+        /// </summary>
+        public void SetUserId(string userId)
+        {
+            _userId = string.IsNullOrEmpty(userId) ? null : userId;
+            if (_context != null) _context.UserId = _userId;
+            if (State == AdsInitState.Initialized) ApplyServerSideVerification(null);
+        }
+
+        void ApplyServerSideVerification(string customData)
+        {
+            if (!(_provider is IServerSideVerificationProvider ssv)) return;
+            if (_userId == null && customData == null) return;
+            try
+            {
+                ssv.SetServerSideVerification(_userId, customData);
+            }
+            catch (Exception e)
+            {
+                TNAdsLog.Exception(e);
+            }
+        }
+
+        /// <summary>
+        /// Re-reads runtime-changeable settings from the config (frequency cap, enabled formats, banner).
+        /// Called by TNAds.ApplyRemoteSettings. (Đọc lại các thiết lập đổi được lúc chạy.)
+        /// </summary>
+        public void RefreshSettings()
+        {
+            _policy.Cooldown = _config.interstitialCooldown;
+            _policy.FirstDelay = _config.firstInterstitialDelay;
+            _policy.EveryNth = Math.Max(1, _config.interstitialEveryNthRequest);
+            TNAdsLog.Verbose = _config.verboseLogging;
+            ApplyBanner();
+            RequestLoad(AdFormat.Rewarded);
+            RequestLoad(AdFormat.Interstitial);
             NotifyRewardedAvailability();
         }
 
