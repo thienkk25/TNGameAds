@@ -1,0 +1,77 @@
+namespace TNGameAds
+{
+    /// <summary>Ad formats supported by TNGameAds. (Các loại quảng cáo được hỗ trợ.)</summary>
+    public enum AdFormat
+    {
+        /// <summary>Rewarded video, the player opts in for a reward. (Xem video nhận thưởng.)</summary>
+        Rewarded,
+        /// <summary>Full-screen ad between game moments. (Quảng cáo toàn màn hình.)</summary>
+        Interstitial,
+        /// <summary>Small banner anchored to the top or bottom. (Quảng cáo biểu ngữ.)</summary>
+        Banner
+    }
+
+    /// <summary>Where the banner is anchored. (Vị trí banner.)</summary>
+    public enum BannerPosition
+    {
+        Bottom,
+        Top
+    }
+
+    /// <summary>Final outcome of a show request. (Kết quả cuối cùng của một lần hiển thị.)</summary>
+    public enum AdShowStatus
+    {
+        /// <summary>Interstitial was shown and closed. (Đã hiển thị và đóng.)</summary>
+        Completed,
+        /// <summary>Rewarded ad was watched to the end, give the reward. (Xem hết, được nhận thưởng.)</summary>
+        Rewarded,
+        /// <summary>Rewarded ad was closed early, no reward. (Đóng sớm, không có thưởng.)</summary>
+        Cancelled,
+        /// <summary>No ad is loaded yet. (Chưa có quảng cáo sẵn sàng.)</summary>
+        NotReady,
+        /// <summary>The SDK failed to show the ad. (SDK hiển thị lỗi.)</summary>
+        Failed,
+        /// <summary>TNAds.Initialize has not finished. (Chưa khởi tạo xong.)</summary>
+        NotInitialized,
+        /// <summary>The player owns Ad-Free. (Người chơi đã mua gói không quảng cáo.)</summary>
+        BlockedByAdFree,
+        /// <summary>Interstitial cooldown / frequency cap is active. (Đang trong thời gian giãn cách.)</summary>
+        BlockedByFrequencyCap,
+        /// <summary>Format is disabled in the config. (Loại quảng cáo đang tắt trong cấu hình.)</summary>
+        Disabled,
+        /// <summary>Another full-screen ad is already showing. (Đang có quảng cáo khác hiển thị.)</summary>
+        Busy
+    }
+
+    /// <summary>Lifecycle events for analytics. (Sự kiện vòng đời dùng cho analytics.)</summary>
+    public enum AdEventType
+    {
+        LoadRequested,
+        Loaded,
+        LoadFailed,
+        ShowRequested,
+        Opened,
+        Clicked,
+        Closed,
+        Rewarded,
+        ShowFailed,
+        Blocked
+    }
+
+    /// <summary>Lifecycle state of the ads system. (Trạng thái khởi tạo.)</summary>
+    public enum AdsInitState
+    {
+        NotInitialized,
+        Initializing,
+        Initialized,
+        Failed
+    }
+
+    /// <summary>Well-known provider ids used in the config. (Mã nhà cung cấp dùng trong cấu hình.)</summary>
+    public static class AdsProviderIds
+    {
+        public const string AdMob = "admob";
+        public const string LevelPlay = "levelplay";
+        public const string Mock = "mock";
+    }
+}
