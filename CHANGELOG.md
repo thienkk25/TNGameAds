@@ -3,6 +3,20 @@
 All notable changes to this package are documented here. Format: [Keep a Changelog](https://keepachangelog.com), versioning: [SemVer](https://semver.org).
 (Mọi thay đổi đáng chú ý của package được ghi tại đây.)
 
+## [1.1.0] - 2026-12-04
+
+### Added (Thêm mới)
+- Server-side reward verification (SSV): `TNAds.SetUserId`, `customData` on `ShowRewarded`, AdMob `ServerSideVerificationOptions`, LevelPlay user id / dynamic user id. (Xác thực phần thưởng phía server.)
+- `AdResult.Reward` (`AdReward` type + amount) reported by AdMob, LevelPlay and Mock. (Thông tin phần thưởng từ SDK.)
+- `TNAds.ApplyRemoteSettings(json)` + config `waitForRemoteSettings` / `remoteSettingsTimeout`; runtime config copy so the asset is never modified. (Cấu hình từ server.)
+- Fallback chain: config `fallbackProviders`, `CompositeAdsProvider` (load / show / banner waterfall). (Chuỗi provider dự phòng.)
+- Optional adapter interfaces `IServerSideVerificationProvider`, `IAdFormatSupport`; listener `OnAdRewarded`. (Interface tuỳ chọn cho adapter.)
+- README section "Using your own server". (Mục README "Dùng server riêng".)
+
+### Changed (Thay đổi)
+- `TNAds.Initialize` now works on a runtime copy of the config; read the live settings from `TNAds.Config`. (Khởi tạo dùng bản sao cấu hình.)
+- Adapters that implement `IAdsProviderListener` must add `OnAdRewarded` (only relevant if you implemented the listener yourself). (Ai tự implement listener cần thêm `OnAdRewarded`.)
+
 ## [1.0.0] - 2026-12-04
 
 ### Added (Thêm mới)

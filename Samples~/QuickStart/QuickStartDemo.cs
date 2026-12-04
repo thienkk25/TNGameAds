@@ -39,7 +39,8 @@ namespace TNGameAds.Samples
                 if (result.IsRewarded)
                 {
                     _coins += 100;
-                    _status = "+100 coins! (Nhận 100 xu!)";
+                    // result.Reward = amount/type from the ad dashboard, if any (phần thưởng cấu hình trên dashboard)
+                    _status = $"+100 coins! (Nhận 100 xu!) SDK reward: {result.Reward}";
                 }
                 else
                 {
