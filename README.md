@@ -21,6 +21,7 @@ TNAds.ShowRewarded("free_coins", result =>
 - [Features (Tính năng)](#features-tính-năng)
 - [Requirements (Yêu cầu)](#requirements-yêu-cầu)
 - [Installation (Cài đặt)](#installation-cài-đặt)
+- [Setting up keys and ad unit ids (Cài đặt key và ID quảng cáo)](#setting-up-keys-and-ad-unit-ids-cài-đặt-key-và-id-quảng-cáo)
 - [Quick start in 3 steps (Bắt đầu nhanh 3 bước)](#quick-start-in-3-steps-bắt-đầu-nhanh-3-bước)
 - [Usage (Cách dùng)](#usage-cách-dùng)
   - [Rewarded — Watch video (Xem video nhận thưởng)](#rewarded--watch-video-xem-video-nhận-thưởng)
@@ -149,13 +150,102 @@ TNGameAds detects installed SDKs and turns on the matching adapter automatically
 `Tools > TNGameAds > Settings` → **Create TNGameAds Config (Tạo cấu hình)**. This creates `Assets/Resources/TNGameAdsConfig.asset`.
 (Menu `Tools > TNGameAds > Settings` → bấm tạo cấu hình.)
 
+### 4. Set up your keys (Cài đặt key) → see the next section (xem phần tiếp theo)
+
+---
+
+## Setting up keys and ad unit ids (Cài đặt key và ID quảng cáo)
+
+Every provider needs an **app key / App ID** plus one **ad unit id per format** (Rewarded, Interstitial, Banner), **separately for Android and iOS**. You get them from the provider's dashboard and paste them into Unity.
+(Mỗi provider cần **App Key / App ID** và **một ID cho mỗi loại quảng cáo** (Rewarded, Interstitial, Banner), **riêng cho Android và iOS**. Lấy trên dashboard của provider rồi dán vào Unity.)
+
+> These ids are not secrets — they ship inside your app, so committing the config asset is fine.
+> (Các ID này không phải bí mật — chúng nằm sẵn trong app, commit file cấu hình là bình thường.)
+
+### Where each key goes (Key nào điền ở đâu)
+
+| Key | Get it from (Lấy ở đâu) | Put it in (Điền vào đâu) |
+|---|---|---|
+| AdMob **App ID** `ca-app-pub-XXXX~YYYY` | AdMob console → Apps → App settings | `Assets > Google Mobile Ads > Settings…` → **Android / iOS** (required / bắt buộc) |
+| AdMob **ad unit ids** `ca-app-pub-XXXX/ZZZZ` | AdMob console → Apps → Ad units | `Tools > TNGameAds > Settings` → **admob** → Android / iOS → Rewarded, Interstitial, Banner |
+| LevelPlay **App Key** e.g. `1a2b3c4d5` | LevelPlay dashboard → Apps | `Tools > TNGameAds > Settings` → **levelplay** → Android / iOS → **App Key** |
+| LevelPlay **ad unit ids** | LevelPlay dashboard → Ad units | `Tools > TNGameAds > Settings` → **levelplay** → Android / iOS → Rewarded, Interstitial, Banner |
+| AdMob App ID **when AdMob is a network inside LevelPlay** | AdMob console | `Ads Mediation > Developer Settings > Mediated Network Settings` → **AdMob Integration** |
+
+### AdMob — step by step (Từng bước)
+
+1. **Create the apps (Tạo app)** — in the [AdMob console](https://apps.admob.com) → **Apps → Add app**. Create **one app for Android and one for iOS**. Each has its own **App ID** like `ca-app-pub-1234567890123456~1234567890`.
+   (Tạo **một app Android và một app iOS**. Mỗi app có **App ID** riêng.)
+2. **Create the ad units (Tạo ad unit)** — open each app → **Ad units → Add ad unit** → create **Rewarded**, **Interstitial** and **Banner**. Copy each **ad unit id** like `ca-app-pub-1234567890123456/1234567890`.
+   (Tạo 3 ad unit Rewarded, Interstitial, Banner cho mỗi app và copy ID.)
+3. **Set the App ID in Unity (Điền App ID vào Unity)** — `Assets > Google Mobile Ads > Settings…` → **Android** and **iOS** App ID.
+   ⚠️ Without it the app **crashes on launch**. (Thiếu App ID thì app **crash khi mở**.)
+4. **Set the ad unit ids in TNGameAds (Điền ID vào TNGameAds)** — `Tools > TNGameAds > Settings` → **Active Provider = `admob`** → in **admob ad unit ids** fill **Android** and **iOS**:
+
+   ```
+   admob
+   ├── Android
+   │   ├── App Key       (optional, not used by the AdMob adapter / tuỳ chọn, adapter AdMob không dùng)
+   │   ├── Rewarded      ca-app-pub-1234567890123456/1111111111
+   │   ├── Interstitial  ca-app-pub-1234567890123456/2222222222
+   │   └── Banner        ca-app-pub-1234567890123456/3333333333
+   └── iOS
+       ├── Rewarded      ca-app-pub-1234567890123456/4444444444
+       ├── Interstitial  ca-app-pub-1234567890123456/5555555555
+       └── Banner        ca-app-pub-1234567890123456/6666666666
+   ```
+
+5. **Test safely (Test an toàn)** — keep **Test Mode** on: TNGameAds then uses Google's official test ad units and **ignores your real ids**, so you can't get your account flagged for invalid clicks. To test your real ids on your phone, turn Test Mode off and add your device to **Test Device Ids** — the id is printed in Logcat / Xcode console on first ad request (look for `setTestDeviceIds` / `testDeviceIdentifiers`).
+   (Giữ **Test Mode** bật: TNGameAds dùng ID test của Google và **bỏ qua ID thật**, tránh bị khoá tài khoản vì click không hợp lệ. Muốn test ID thật trên máy mình: tắt Test Mode và thêm máy vào **Test Device Ids** — ID máy được in trong Logcat / Xcode console khi tải quảng cáo lần đầu.)
+6. **app-ads.txt** — publish it on your developer website as shown in AdMob → Apps → app-ads.txt. (Đăng file app-ads.txt lên website nhà phát triển.)
+
+### LevelPlay — step by step (Từng bước)
+
+1. **Create the apps (Tạo app)** — in the [LevelPlay dashboard](https://platform.ironsrc.com) → **Apps → Add app**. Create **one app for Android and one for iOS**. Copy each **App Key**.
+   (Tạo **một app Android và một app iOS**, copy **App Key** của từng app.)
+2. **Create the ad units (Tạo ad unit)** — for each app → **Ad units** → create **Rewarded**, **Interstitial** and **Banner** and copy their **ad unit ids**. (You can also manage them in Unity: `Ads Mediation > Apps and Ad Units`.)
+   (Tạo 3 ad unit và copy ID. Có thể quản lý ngay trong Unity: `Ads Mediation > Apps and Ad Units`.)
+3. **Add ad networks (Thêm mạng quảng cáo)** — dashboard → **Setup → SDK Networks** (Google, Unity Ads, AppLovin, Meta, …), then in Unity `Ads Mediation > Network Manager` → **Install** the matching adapters.
+   (Bật mạng trên dashboard, rồi cài adapter tương ứng trong `Ads Mediation > Network Manager`.)
+4. **If Google AdMob is one of the networks (Nếu dùng AdMob làm mạng trong LevelPlay)** — `Ads Mediation > Developer Settings > Mediated Network Settings` → tick **Enable Admob** and fill **Admob Android App Id / Admob iOS App Id**. Do **not** pick `admob` as the TNGameAds provider in this case.
+   (Tick **Enable Admob** và điền App ID AdMob. Trường hợp này **không** chọn provider `admob` trong TNGameAds.)
+5. **Set the keys in TNGameAds (Điền key vào TNGameAds)** — `Tools > TNGameAds > Settings` → **Active Provider = `levelplay`** → in **levelplay ad unit ids** fill **Android** and **iOS**:
+
+   ```
+   levelplay
+   ├── Android
+   │   ├── App Key       1a2b3c4d5           (required / bắt buộc)
+   │   ├── Rewarded      abcd1234efgh5678
+   │   ├── Interstitial  ijkl9012mnop3456
+   │   └── Banner        qrst7890uvwx1234
+   └── iOS
+       ├── App Key       6f7g8h9i0
+       ├── Rewarded      ...
+       ├── Interstitial  ...
+       └── Banner        ...
+   ```
+
+6. **Test (Kiểm tra)** — with **Test Mode** on, TNGameAds enables the LevelPlay Test Suite and validates the integration (see the log). Call `TNAds.OpenDebugger()` from a debug button to open the Test Suite on device. Register your device as a test device in the dashboard to get test ads.
+   (Bật **Test Mode** thì TNGameAds bật Test Suite và kiểm tra tích hợp. Gọi `TNAds.OpenDebugger()` để mở Test Suite trên máy. Đăng ký máy test trên dashboard để nhận quảng cáo test.)
+
+### Checklist (Kiểm tra lại)
+
+- [ ] Both **Android and iOS** are filled — the build target decides which set is used. (Điền đủ cả Android và iOS — build target quyết định bộ ID nào được dùng.)
+- [ ] The **SDK status** box in `Tools > TNGameAds > Settings` shows your SDK as installed. (Ô SDK status báo đã cài.)
+- [ ] An empty id turns that format off and logs `... ad unit id is empty` — not an error, just a reminder. (ID trống thì loại đó tắt và có log nhắc.)
+- [ ] Press Play: the Editor uses the **Mock** provider; real ids are only used **on device**. (Trong Editor dùng Mock, ID thật chỉ chạy **trên thiết bị**.)
+- [ ] **Test Mode OFF** for the store build. (Tắt Test Mode khi build lên store.)
+
+You can also set the keys from code (for Remote Config / per-flavor builds) — see [Configuration reference](#configuration-reference-bảng-cấu-hình).
+(Có thể đặt key bằng code — xem phần Bảng cấu hình.)
+
 ---
 
 ## Quick start in 3 steps (Bắt đầu nhanh 3 bước)
 
 1. **Pick the provider (Chọn provider):** in `Tools > TNGameAds > Settings`, set **Active Provider** to `admob` or `levelplay`.
-2. **Fill the ad unit ids (Điền ID quảng cáo)** for Android and iOS (LevelPlay also needs the **App Key**). Leave **Test Mode** on while developing.
-   (Điền ID cho Android và iOS — LevelPlay cần thêm App Key. Giữ Test Mode khi đang phát triển.)
+2. **Fill the ad unit ids (Điền ID quảng cáo)** for Android and iOS (LevelPlay also needs the **App Key**; AdMob needs the App ID in Google Mobile Ads Settings) — step by step in [Setting up keys](#setting-up-keys-and-ad-unit-ids-cài-đặt-key-và-id-quảng-cáo). Leave **Test Mode** on while developing.
+   (Điền ID cho Android và iOS — LevelPlay cần thêm App Key, AdMob cần App ID trong Google Mobile Ads Settings — xem hướng dẫn từng bước ở phần Cài đặt key. Giữ Test Mode khi đang phát triển.)
 3. **Call `TNAds` from your game (Gọi `TNAds` trong game):**
 
 ```csharp
