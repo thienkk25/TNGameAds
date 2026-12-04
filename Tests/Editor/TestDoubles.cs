@@ -33,9 +33,16 @@ namespace TNGameAds.Tests
     }
 
     /// <summary>Scriptable fake provider. (Provider giả lập để test.)</summary>
-    internal sealed class FakeProvider : IAdsProvider
+    internal sealed class FakeProvider : IAdsProvider, IServerSideVerificationProvider, IAdFormatSupport
     {
+        readonly string _id;
+        public FakeProvider(string id = "fake") => _id = id;
+        public readonly HashSet<AdFormat> Unsupported = new HashSet<AdFormat>();
+        public string SsvUserId, SsvCustomData;
+        public int SsvCalls;
+
         public bool InitSucceeds = true;
+        public bool HoldInit;
         public int InitCalls;
         public readonly Dictionary<AdFormat, int> LoadCalls = new Dictionary<AdFormat, int>();
         public readonly HashSet<AdFormat> Ready = new HashSet<AdFormat>();
@@ -46,12 +53,27 @@ namespace TNGameAds.Tests
         public AdsProviderContext Context;
         public AdsPrivacy LastPrivacy;
 
-        public string Id => "fake";
+        public string Id => _id;
+        public bool Supports(AdFormat format) => !Unsupported.Contains(format);
+
+        public void SetServerSideVerification(string userId, string customData)
+        {
+            SsvCalls++;
+            SsvUserId = userId;
+            SsvCustomData = customData;
+        }
+
+        public void Reward(string type, double amount) =>
+            Context.Listener.OnAdRewarded(AdFormat.Rewarded, new AdReward(type, amount));
+
+        public void FailBanner() => Context.Listener.OnAdLoadFailed(AdFormat.Banner, "no banner");
+        public void LoadBanner() => Context.Listener.OnAdLoaded(AdFormat.Banner);
 
         public void Initialize(AdsProviderContext context, Action<bool, string> onCompleted)
         {
             Context = context;
             InitCalls++;
+            if (HoldInit) return; // simulates an SDK that never answers (SDK không phản hồi)
             onCompleted(InitSucceeds, InitSucceeds ? null : "boom");
         }
 

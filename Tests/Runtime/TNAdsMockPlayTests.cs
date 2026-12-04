@@ -30,6 +30,16 @@ namespace TNGameAds.Tests
             Assert.IsTrue(TNAds.IsRewardedReady, "rewarded should load");
             Assert.IsTrue(TNAds.IsInterstitialReady, "interstitial should load");
 
+            // Remote settings after init: runtime copy changes, the original config does not.
+            // (Cấu hình từ server sau init: bản sao thay đổi, config gốc giữ nguyên.)
+            Assert.IsTrue(TNAds.ApplyRemoteSettings("{\"interstitialCooldown\":99}"));
+            Assert.AreEqual(99, TNAds.Config.interstitialCooldown);
+            Assert.AreNotEqual(99, config.interstitialCooldown);
+            Assert.IsFalse(TNAds.ApplyRemoteSettings("{broken"));
+
+            TNAds.SetUserId("player-1");
+            Assert.AreEqual("player-1", TNAds.Manager.UserId);
+
             TNAds.ShowBanner();
             Assert.IsTrue(TNAds.IsBannerRequested);
 
