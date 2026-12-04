@@ -1,0 +1,92 @@
+# CI: validates the package and runs the Unity tests. (Kiểm tra package và chạy test Unity.)
+#
+# Unity tests need a license in the repo secrets (cần license Unity trong Secrets):
+#   UNITY_LICENSE   content of your Unity_lic.ulf (Personal / Plus / Pro)
+#   UNITY_EMAIL     Unity account email
+#   UNITY_PASSWORD  Unity account password
+#   (or UNITY_SERIAL + UNITY_EMAIL + UNITY_PASSWORD for a Plus / Pro serial)
+# Without them the Unity job is skipped with a warning, the validation still runs.
+# (Không có secrets thì bỏ qua job Unity kèm cảnh báo, phần kiểm tra package vẫn chạy.)
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate package (Kiểm tra package)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: package.json, CHANGELOG, .meta files, JSON
+        run: python3 .github/scripts/validate_package.py
+
+  unity-tests:
+    name: Unity ${{ matrix.unityVersion }} tests
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write # test report as a check run (báo cáo test dạng check run)
+    strategy:
+      fail-fast: false
+      matrix:
+        unityVersion:
+          - 2021.3.45f1 # minimum supported (bản thấp nhất được hỗ trợ)
+          - 6000.0.64f1 # Unity 6 LTS
+    steps:
+      - name: Check Unity license secrets (Kiểm tra secrets license)
+        id: license
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        run: |
+          if [ -n "$UNITY_LICENSE" ] || [ -n "$UNITY_SERIAL" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Unity tests skipped: add UNITY_LICENSE (or UNITY_SERIAL), UNITY_EMAIL and UNITY_PASSWORD to the repo secrets. (Bỏ qua test Unity: chưa có secrets license.)"
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.license.outputs.available == 'true'
+
+      # Tests run without ad SDKs: the AdMob / LevelPlay adapters are excluded by their define constraints,
+      # the core is tested with fake + mock providers. (Test chạy không có SDK quảng cáo.)
+      - name: Run EditMode + PlayMode tests
+        id: tests
+        if: steps.license.outputs.available == 'true'
+        uses: game-ci/unity-test-runner@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          packageMode: true
+          projectPath: .
+          unityVersion: ${{ matrix.unityVersion }}
+          testMode: all
+          coverageEnabled: false
+          artifactsPath: artifacts
+          githubToken: ${{ secrets.GITHUB_TOKEN }}
+          checkName: Test results (Unity ${{ matrix.unityVersion }})
+
+      - name: Upload test results (Tải kết quả test)
+        if: always() && steps.license.outputs.available == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-${{ matrix.unityVersion }}
+          path: artifacts
+          if-no-files-found: ignore

@@ -1,5 +1,7 @@
 # TNGameAds
 
+[![CI](https://github.com/thienkk25/TNGameAds/actions/workflows/ci.yml/badge.svg)](https://github.com/thienkk25/TNGameAds/actions/workflows/ci.yml)
+
 **One ads API for every Unity game. (Một API quảng cáo cho mọi game Unity.)**
 
 TNGameAds is a Unity package that puts all ads behind one small, provider-independent API. Gameplay, Shop, Level and Reward code never call an ad SDK directly — they call `TNAds`. Switching from AdMob to LevelPlay (or to your own adapter) is a dropdown change in a config asset, not a code change.
@@ -42,6 +44,7 @@ TNAds.ShowRewarded("free_coins", result =>
 - [Testing in the Editor (Test trong Editor)](#testing-in-the-editor-test-trong-editor)
 - [API reference (Tham chiếu API)](#api-reference-tham-chiếu-api)
 - [Release checklist (Checklist phát hành)](#release-checklist-checklist-phát-hành)
+- [CI and releases (CI và phát hành)](#ci-and-releases-ci-và-phát-hành)
 - [Troubleshooting / FAQ (Xử lý sự cố / Hỏi đáp)](#troubleshooting--faq-xử-lý-sự-cố--hỏi-đáp)
 - [Package layout (Cấu trúc package)](#package-layout-cấu-trúc-package)
 - [License (Giấy phép)](#license-giấy-phép)
@@ -995,6 +998,42 @@ Run the package tests (Chạy test của package): add `"testables": ["com.tn.ga
 
 ---
 
+## CI and releases (CI và phát hành)
+
+The repository has two GitHub Actions workflows (Repo có 2 workflow GitHub Actions):
+
+| Workflow | When (Khi nào) | What it does (Làm gì) |
+|---|---|---|
+| **CI** (`.github/workflows/ci.yml`) | Push to `main`, pull requests, manual (thủ công) | 1. Validates the package: `package.json`, CHANGELOG entry, every `.meta` file, JSON / asmdef. (Kiểm tra package.) 2. Runs EditMode + PlayMode tests on **Unity 2021.3** and **Unity 6** (no ad SDKs). (Chạy test trên Unity 2021.3 và Unity 6, không có SDK quảng cáo.) |
+| **Release** (`.github/workflows/release.yml`) | Push a tag `vX.Y.Z` (đẩy tag) | Checks the tag matches `package.json`, then creates the GitHub Release with the notes from `CHANGELOG.md`. (Kiểm tra tag khớp version rồi tạo GitHub Release từ CHANGELOG.) |
+
+**Unity license for the tests (License Unity để chạy test)** — in `Settings > Secrets and variables > Actions`, add:
+(Trong `Settings > Secrets and variables > Actions`, thêm:)
+
+| Secret | Value (Giá trị) |
+|---|---|
+| `UNITY_LICENSE` | Content of your license file after activating in Unity Hub — macOS: `/Library/Application Support/Unity/Unity_lic.ulf`, Windows: `C:\ProgramData\Unity\Unity_lic.ulf`. (Nội dung file license sau khi kích hoạt trong Unity Hub.) |
+| `UNITY_EMAIL`, `UNITY_PASSWORD` | Your Unity account. (Tài khoản Unity.) |
+| `UNITY_SERIAL` | Only for Plus / Pro serials, instead of `UNITY_LICENSE`. (Chỉ cho serial Plus / Pro.) |
+
+Without these secrets the Unity test job is skipped with a warning; package validation still runs. See [game-ci activation](https://game.ci/docs/github/activation).
+(Không có secrets thì job test Unity được bỏ qua kèm cảnh báo; phần kiểm tra package vẫn chạy.)
+
+**Releasing a new version (Phát hành phiên bản mới):**
+
+1. Bump `version` in `package.json` and add a `## [x.y.z]` section to `CHANGELOG.md`. (Tăng version và thêm mục CHANGELOG.)
+2. Merge to `main`, then tag and push (Merge vào `main`, rồi tạo tag và đẩy lên):
+
+```bash
+git tag -a v1.2.0 -m "v1.2.0" && git push origin v1.2.0
+```
+
+To (re)create the release of an existing tag: `Actions > Release > Run workflow`, enter the tag. (Tạo lại release cho tag có sẵn: chạy tay workflow Release.)
+
+Run the package checks locally (Chạy kiểm tra package trên máy): `python3 .github/scripts/validate_package.py`
+
+---
+
 ## Troubleshooting / FAQ (Xử lý sự cố / Hỏi đáp)
 
 **"Ads provider 'admob' is not available" (Provider không khả dụng)**
@@ -1056,7 +1095,8 @@ com.tn.gameads/
 │       └── LevelPlay/               TNGameAds.LevelPlay.asmdef  (define TNGAMEADS_LEVELPLAY)
 ├── Editor/                          Project Settings page, inspector, SDK auto-detection
 ├── Tests/                           EditMode + PlayMode tests
-└── Samples~/QuickStart/             QuickStartDemo
+├── Samples~/QuickStart/             QuickStartDemo
+└── .github/                         CI + release workflows, package validator (ignored by Unity / Unity bỏ qua)
 ```
 
 ---
