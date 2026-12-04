@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using UnityEngine;
 
@@ -30,6 +32,12 @@ namespace TNGameAds
         static bool _pendingBanner;
         static BannerPosition? _pendingBannerPosition;
         static string _pendingBannerPlacement;
+        static string _userId;
+        static bool _waitingForRemote;
+        static string _pendingRemoteJson;
+        static bool _pendingNative;
+        static NativeOverlayOptions _pendingNativeOptions;
+        static string _pendingNativePlacement;
 
         // ------------------------------------------------------------------ events (sự kiện)
 
@@ -77,6 +85,12 @@ namespace TNGameAds
             _pendingBanner = false;
             _pendingBannerPosition = null;
             _pendingBannerPlacement = null;
+            _userId = null;
+            _waitingForRemote = false;
+            _pendingRemoteJson = null;
+            _pendingNative = false;
+            _pendingNativeOptions = null;
+            _pendingNativePlacement = null;
             OnInitialized = null;
             OnRewardedAvailabilityChanged = null;
             OnAdEvent = null;
@@ -96,7 +110,26 @@ namespace TNGameAds
                 return;
             }
 
-            if (config.autoInitialize) Initialize(config);
+            if (!config.autoInitialize) return;
+
+            if (config.waitForRemoteSettings)
+            {
+                // Wait for TNAds.ApplyRemoteSettings(json) from the game's server, or start with the local config.
+                // (Chờ cấu hình từ server của game, hết thời gian thì chạy bằng cấu hình local.)
+                _waitingForRemote = true;
+                TNAdsLog.Verbose = config.verboseLogging;
+                TNAdsLog.Info($"Waiting up to {config.remoteSettingsTimeout:0.#}s for TNAds.ApplyRemoteSettings...");
+                TNAdsRunner.Instance.Delay(config.remoteSettingsTimeout, () =>
+                {
+                    if (!_waitingForRemote) return;
+                    TNAdsLog.Warn("Remote settings timeout — starting with the local config.");
+                    _waitingForRemote = false;
+                    Initialize(config);
+                });
+                return;
+            }
+
+            Initialize(config);
         }
 
         /// <summary>Initializes with Resources/TNGameAdsConfig. (Khởi tạo với cấu hình trong Resources.)</summary>
@@ -112,6 +145,7 @@ namespace TNGameAds
         /// </summary>
         public static void Initialize(TNGameAdsConfig config, IAdsProvider provider, Action<bool> onCompleted = null)
         {
+            _waitingForRemote = false;
             if (_manager != null)
             {
                 _manager.Initialize(onCompleted);
@@ -126,19 +160,29 @@ namespace TNGameAds
                 config = TNGameAdsConfig.CreateDefault();
             }
 
+            // Work on a runtime copy so remote settings never modify the asset. (Dùng bản sao để không sửa file asset.)
+            config = config.CreateRuntimeCopy();
+            if (_pendingRemoteJson != null)
+            {
+                if (config.TryApplyJson(_pendingRemoteJson, out var jsonError))
+                    TNAdsLog.Info("Remote settings applied.");
+                else
+                    TNAdsLog.Warn($"Remote settings ignored: {jsonError}");
+                _pendingRemoteJson = null;
+            }
+
             _config = config;
             TNAdsLog.Verbose = config.verboseLogging;
 
             if (config.testMode && !Application.isEditor && !Debug.isDebugBuild)
                 TNAdsLog.Warn("Test mode is ON in a release build! Turn it off in TNGameAdsConfig before publishing.");
 
-            var providerId = config.ResolveProviderId();
-            if (provider == null) provider = AdsProviderRegistry.Create(providerId);
+            if (provider == null) provider = CreateProvider(config);
             if (provider == null)
             {
-                TNAdsLog.Error($"Ads provider '{providerId}' is not available. Install its SDK and check " +
-                               "Tools > TNGameAds > Settings (the adapter compiles only when the SDK is present). " +
-                               "Ads are disabled for this session.");
+                TNAdsLog.Error($"Ads provider '{string.Join(", ", config.ResolveProviderChain())}' is not available. " +
+                               "Install its SDK and check Tools > TNGameAds > Settings (the adapter compiles only " +
+                               "when the SDK is present). Ads are disabled for this session.");
                 onCompleted?.Invoke(false);
                 return;
             }
@@ -150,12 +194,99 @@ namespace TNGameAds
             _manager.RevenuePaid += r => OnAdRevenuePaid?.Invoke(r);
             _manager.RewardedAvailabilityChanged += ready => OnRewardedAvailabilityChanged?.Invoke(ready);
             _manager.FullscreenAdStateChanged += open => OnFullscreenAdStateChanged?.Invoke(open);
+            if (_userId != null) _manager.SetUserId(_userId);
 
             if (_pendingBanner) _manager.ShowBanner(_pendingBannerPosition, _pendingBannerPlacement);
             _pendingBanner = false;
+            if (_pendingNative) _manager.ShowNativeOverlay(_pendingNativeOptions, _pendingNativePlacement);
+            _pendingNative = false;
+            _pendingNativeOptions = null;
 
             _manager.Initialize(onCompleted);
         }
+
+        /// <summary>Creates the active provider, or a fallback chain when fallbacks are configured. (Tạo provider / chuỗi dự phòng.)</summary>
+        static IAdsProvider CreateProvider(TNGameAdsConfig config)
+        {
+            var providers = new List<IAdsProvider>();
+            foreach (var id in config.ResolveProviderChain())
+            {
+                var p = AdsProviderRegistry.Create(id);
+                if (p != null) providers.Add(p);
+                else TNAdsLog.Warn($"Provider '{id}' is not available (SDK not installed?) — skipped.");
+            }
+
+            if (providers.Count == 0) return null;
+            return providers.Count == 1 ? providers[0] : new CompositeAdsProvider(providers);
+        }
+
+        // ------------------------------------------------------------------ server (server riêng)
+
+        /// <summary>
+        /// Player id used for server-side reward verification (SSV) and server callbacks. Call it as soon as you
+        /// know the player (before or after init). (ID người chơi cho xác thực phần thưởng phía server.)
+        /// </summary>
+        public static void SetUserId(string userId)
+        {
+            _userId = string.IsNullOrEmpty(userId) ? null : userId;
+            _manager?.SetUserId(_userId);
+        }
+
+        public static string UserId => _userId;
+
+        /// <summary>
+        /// Applies settings from your server, as JSON with the same field names as TNGameAdsConfig. Only the fields
+        /// present are changed. Before init (see waitForRemoteSettings) everything applies, including provider and
+        /// ad unit ids; after init only runtime settings (frequency cap, formats, banner, ad-free reward, logging).
+        /// (Áp dụng cấu hình từ server — JSON cùng tên trường với TNGameAdsConfig, chỉ đổi các trường có trong JSON.
+        /// Trước init: áp dụng tất cả. Sau init: chỉ các thiết lập đổi được lúc chạy.)
+        /// </summary>
+        /// <returns>False if the JSON is invalid. (False nếu JSON lỗi.)</returns>
+        public static bool ApplyRemoteSettings(string json)
+        {
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                TNAdsLog.Warn("ApplyRemoteSettings: empty json.");
+                return false;
+            }
+
+            if (_manager == null)
+            {
+                // Validate on a throwaway copy, apply for real at Initialize. (Kiểm tra trước, áp dụng khi khởi tạo.)
+                var probe = TNGameAdsConfig.CreateDefault();
+                var ok = probe.TryApplyJson(json, out var error);
+                if (Application.isPlaying) UnityEngine.Object.Destroy(probe);
+                else UnityEngine.Object.DestroyImmediate(probe);
+                if (!ok)
+                {
+                    TNAdsLog.Warn($"ApplyRemoteSettings: invalid json ({error}).");
+                    return false;
+                }
+
+                _pendingRemoteJson = json;
+                if (_waitingForRemote) Initialize(TNGameAdsConfig.Load());
+                return true;
+            }
+
+            var before = ProviderSignature(_config);
+            if (!_config.TryApplyJson(json, out var applyError))
+            {
+                TNAdsLog.Warn($"ApplyRemoteSettings: invalid json ({applyError}).");
+                return false;
+            }
+
+            if (ProviderSignature(_config) != before)
+                TNAdsLog.Warn("ApplyRemoteSettings: provider / ad unit id changes take effect on the next launch. " +
+                              "Use waitForRemoteSettings to apply them at startup.");
+
+            _manager.RefreshSettings();
+            TNAdsLog.Info("Remote settings applied.");
+            return true;
+        }
+
+        static string ProviderSignature(TNGameAdsConfig c) =>
+            c.activeProvider + "|" + string.Join(",", c.fallbackProviders ?? new List<string>()) + "|" +
+            string.Join(",", (c.providers ?? new List<ProviderProfile>()).Select(JsonUtility.ToJson));
 
         // ------------------------------------------------------------------ rewarded (video thưởng)
 
@@ -163,7 +294,11 @@ namespace TNGameAds
         /// Shows a rewarded video. Give the reward only when <c>result.IsRewarded</c>.
         /// (Hiện video thưởng. Chỉ trao thưởng khi result.IsRewarded.)
         /// </summary>
-        public static void ShowRewarded(string placement, Action<AdResult> onFinished)
+        /// <param name="customData">
+        /// Optional data sent to your server with the SSV callback (AdMob), e.g. a transaction id.
+        /// (Dữ liệu tuỳ chọn gửi kèm callback SSV về server, ví dụ mã giao dịch.)
+        /// </param>
+        public static void ShowRewarded(string placement, Action<AdResult> onFinished, string customData = null)
         {
             if (_manager == null)
             {
@@ -171,27 +306,28 @@ namespace TNGameAds
                 return;
             }
 
-            _manager.ShowRewarded(placement, onFinished);
+            _manager.ShowRewarded(placement, onFinished, customData);
         }
 
         /// <summary>
         /// Short form: <paramref name="onRewarded"/> runs only when the reward is earned.
         /// (Dạng ngắn: onRewarded chỉ chạy khi được thưởng.)
         /// </summary>
-        public static void ShowRewarded(string placement, Action onRewarded, Action<AdResult> onNotRewarded = null)
+        public static void ShowRewarded(string placement, Action onRewarded, Action<AdResult> onNotRewarded = null,
+            string customData = null)
         {
             ShowRewarded(placement, result =>
             {
                 if (result.IsRewarded) onRewarded?.Invoke();
                 else onNotRewarded?.Invoke(result);
-            });
+            }, customData);
         }
 
         /// <summary>Awaitable version. (Phiên bản async/await.)</summary>
-        public static Task<AdResult> ShowRewardedAsync(string placement = null)
+        public static Task<AdResult> ShowRewardedAsync(string placement = null, string customData = null)
         {
             var tcs = new TaskCompletionSource<AdResult>();
-            ShowRewarded(placement, (Action<AdResult>)(r => tcs.TrySetResult(r)));
+            ShowRewarded(placement, (Action<AdResult>)(r => tcs.TrySetResult(r)), customData);
             return tcs.Task;
         }
 
@@ -247,6 +383,68 @@ namespace TNGameAds
         }
 
         public static bool IsBannerRequested => _manager?.IsBannerRequested ?? _pendingBanner;
+
+        // ------------------------------------------------------------------ native (quảng cáo gốc)
+
+        /// <summary>
+        /// A. Native overlay drawn by the SDK from a template (AdMob, Mock). Call again to move / restyle it.
+        /// Safe before init or while Ad-Free. Note: it is drawn ON TOP of your Canvas.
+        /// (Quảng cáo gốc overlay do SDK vẽ theo mẫu. Gọi lại để đổi vị trí / kiểu. Luôn nằm trên Canvas.)
+        /// </summary>
+        public static void ShowNativeOverlay(NativeOverlayOptions options = null, string placement = null)
+        {
+            if (_manager == null)
+            {
+                _pendingNative = true;
+                if (options != null) _pendingNativeOptions = options.Clone();
+                _pendingNativePlacement = placement;
+                return;
+            }
+
+            _manager.ShowNativeOverlay(options, placement);
+        }
+
+        public static void HideNativeOverlay()
+        {
+            _pendingNative = false;
+            _manager?.HideNativeOverlay();
+        }
+
+        public static bool IsNativeOverlayRequested => _manager?.IsNativeOverlayRequested ?? _pendingNative;
+
+        /// <summary>
+        /// B. Loads a custom native ad (headline, body, icon...) to show in YOUR UI — see TNNativeAdView.
+        /// Needs a provider with <see cref="ICustomNativeAdProvider"/> (e.g. your own server; Mock in the Editor).
+        /// Dispose the ad when you no longer show it.
+        /// (Tải quảng cáo gốc dạng dữ liệu để hiện trong UI của bạn. Cần provider hỗ trợ, ví dụ server riêng.)
+        /// </summary>
+        public static void LoadNativeAd(string placement, Action<NativeAdResult> onCompleted)
+        {
+            if (_manager == null)
+            {
+                if (onCompleted == null) return;
+                try
+                {
+                    onCompleted(new NativeAdResult(AdShowStatus.NotInitialized, null, "TNAds is not initialized"));
+                }
+                catch (Exception e)
+                {
+                    TNAdsLog.Exception(e);
+                }
+
+                return;
+            }
+
+            _manager.LoadNativeAd(placement, onCompleted);
+        }
+
+        /// <summary>Awaitable version. (Phiên bản async/await.)</summary>
+        public static Task<NativeAdResult> LoadNativeAdAsync(string placement = null)
+        {
+            var tcs = new TaskCompletionSource<NativeAdResult>();
+            LoadNativeAd(placement, r => tcs.TrySetResult(r));
+            return tcs.Task;
+        }
 
         // ------------------------------------------------------------------ ad-free (không quảng cáo)
 

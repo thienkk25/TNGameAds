@@ -32,8 +32,16 @@ namespace TNGameAds
         bool _bannerCreated;
         BannerPosition _bannerPosition;
         string _bannerPlacement = "banner";
+        bool _nativeWanted;
+        bool _nativeCreated;
+        bool _warnedNoNativeOverlay;
+        NativeOverlayOptions _nativeOptions = new NativeOverlayOptions();
+        string _nativePlacement = "native";
         bool _lastRewardedReady;
         bool _disposed;
+        string _userId;
+        AdsProviderContext _context;
+        AdReward _currentReward;
         readonly List<Action<bool>> _initCallbacks = new List<Action<bool>>();
 
         public event Action<bool> InitCompleted;
@@ -77,6 +85,9 @@ namespace TNGameAds
         public InterstitialPolicy InterstitialPolicy => _policy;
         public bool IsShowingFullscreenAd => _showingFullscreen;
         public bool IsBannerRequested => _bannerWanted;
+        public bool IsNativeOverlayRequested => _nativeWanted;
+        public string UserId => _userId;
+        public TNGameAdsConfig Config => _config;
 
         public bool IsRewardedReady
         {
@@ -119,8 +130,9 @@ namespace TNGameAds
             if (_disposed) return;
             State = AdsInitState.Initializing;
             _initAttempts++;
-            var ids = _config.GetProfile(_provider.Id).Current;
-            var context = new AdsProviderContext(_config, ids, this, _scheduler, _privacy);
+            var ids = _config.FindProfile(_provider.Id)?.Current;
+            var context = new AdsProviderContext(_config, ids, this, _scheduler, _privacy, _userId);
+            _context = context;
             var done = false;
             TNAdsLog.Info($"Initializing provider '{_provider.Id}' (attempt {_initAttempts})...");
 
@@ -166,6 +178,7 @@ namespace TNGameAds
             RequestLoad(AdFormat.Rewarded);
             RequestLoad(AdFormat.Interstitial);
             ApplyBanner();
+            ApplyNativeOverlay();
             NotifyRewardedAvailability();
             FireInitCallbacks(true);
         }
@@ -181,13 +194,14 @@ namespace TNGameAds
 
         // ------------------------------------------------------------------ full-screen
 
-        public void ShowRewarded(string placement, Action<AdResult> onFinished) =>
-            ShowFullscreen(AdFormat.Rewarded, placement, onFinished);
+        /// <param name="customData">Sent to your server with the SSV callback (AdMob). (Dữ liệu gửi kèm callback SSV.)</param>
+        public void ShowRewarded(string placement, Action<AdResult> onFinished, string customData = null) =>
+            ShowFullscreen(AdFormat.Rewarded, placement, onFinished, customData);
 
         public void ShowInterstitial(string placement, Action<AdResult> onFinished) =>
-            ShowFullscreen(AdFormat.Interstitial, placement, onFinished);
+            ShowFullscreen(AdFormat.Interstitial, placement, onFinished, null);
 
-        void ShowFullscreen(AdFormat format, string placement, Action<AdResult> onFinished)
+        void ShowFullscreen(AdFormat format, string placement, Action<AdResult> onFinished, string customData)
         {
             placement = string.IsNullOrEmpty(placement) ? DefaultPlacement : placement;
             Emit(AdEventType.ShowRequested, format, placement);
@@ -246,7 +260,10 @@ namespace TNGameAds
                 return;
             }
 
+            if (format == AdFormat.Rewarded) ApplyServerSideVerification(customData);
+
             _showingFullscreen = true;
+            _currentReward = default;
             if (_config.pauseGameDuringAds) _pauser.Pause();
             SafeInvoke(FullscreenAdStateChanged, true);
             NotifyRewardedAvailability();
@@ -294,7 +311,9 @@ namespace TNGameAds
                 Emit(AdEventType.ShowFailed, format, placement, message);
             }
 
-            Deliver(onFinished, new AdResult(format, placement, status, message));
+            var reward = status == AdShowStatus.Rewarded ? _currentReward : default;
+            _currentReward = default;
+            Deliver(onFinished, new AdResult(format, placement, status, message, reward));
             RequestLoad(format);
             NotifyRewardedAvailability();
         }
@@ -352,11 +371,127 @@ namespace TNGameAds
             }
         }
 
+        // ------------------------------------------------------------------ native (quảng cáo gốc)
+
+        /// <summary>A. Shows (or moves) the native overlay. Safe before init / while Ad-Free. (Hiện / di chuyển native overlay.)</summary>
+        public void ShowNativeOverlay(NativeOverlayOptions options = null, string placement = null)
+        {
+            _nativeWanted = true;
+            if (options != null) _nativeOptions = options.Clone();
+            if (!string.IsNullOrEmpty(placement)) _nativePlacement = placement;
+            ApplyNativeOverlay();
+        }
+
+        public void HideNativeOverlay()
+        {
+            _nativeWanted = false;
+            ApplyNativeOverlay();
+        }
+
+        void ApplyNativeOverlay()
+        {
+            if (State != AdsInitState.Initialized) return;
+            if (!(_provider is INativeOverlayProvider overlay))
+            {
+                if (_nativeWanted && !_warnedNoNativeOverlay)
+                {
+                    _warnedNoNativeOverlay = true;
+                    TNAdsLog.Warn($"Provider '{_provider.Id}' has no native overlay ads (only AdMob / Mock do).");
+                }
+
+                return;
+            }
+
+            var allowed = _nativeWanted && _config.enableNative && !_adFree.IsAdFree;
+            try
+            {
+                if (allowed)
+                {
+                    _nativeCreated = true; // before the call: a failure may be reported synchronously (lỗi có thể báo ngay)
+                    overlay.ShowNativeOverlay(_nativeOptions.Clone(), _nativePlacement);
+                }
+                else if (_nativeCreated)
+                {
+                    if (_adFree.IsAdFree)
+                    {
+                        overlay.DestroyNativeOverlay();
+                        _nativeCreated = false;
+                    }
+                    else
+                    {
+                        overlay.HideNativeOverlay();
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                TNAdsLog.Exception(e);
+            }
+        }
+
+        /// <summary>
+        /// B. Loads a custom native ad (assets) for your own UI. The callback runs once on the main thread.
+        /// (Tải quảng cáo gốc dạng dữ liệu để tự dựng giao diện. Callback chạy 1 lần trên main thread.)
+        /// </summary>
+        public void LoadNativeAd(string placement, Action<NativeAdResult> onCompleted)
+        {
+            placement = string.IsNullOrEmpty(placement) ? "native" : placement;
+            Emit(AdEventType.ShowRequested, AdFormat.Native, placement);
+
+            NativeAdResult Fail(AdShowStatus status, string message)
+            {
+                Emit(AdEventType.Blocked, AdFormat.Native, placement, $"{status}: {message}");
+                return new NativeAdResult(status, null, message);
+            }
+
+            if (!_config.enableNative) { SafeInvoke(onCompleted, Fail(AdShowStatus.Disabled, "native disabled in config")); return; }
+            if (_adFree.IsAdFree) { SafeInvoke(onCompleted, Fail(AdShowStatus.BlockedByAdFree, "ad-free")); return; }
+            if (State != AdsInitState.Initialized) { SafeInvoke(onCompleted, Fail(AdShowStatus.NotInitialized, State.ToString())); return; }
+            if (!(_provider is ICustomNativeAdProvider custom))
+            {
+                SafeInvoke(onCompleted, Fail(AdShowStatus.Disabled,
+                    $"provider '{_provider.Id}' has no custom native ads — use your own provider (see README)"));
+                return;
+            }
+
+            Emit(AdEventType.LoadRequested, AdFormat.Native, placement);
+            var done = false;
+
+            void Complete(NativeAdData data, string error)
+            {
+                if (done) return;
+                done = true;
+                if (data == null)
+                {
+                    Emit(AdEventType.LoadFailed, AdFormat.Native, placement, error);
+                    SafeInvoke(onCompleted, new NativeAdResult(AdShowStatus.NotReady, null, error ?? "no fill"));
+                    return;
+                }
+
+                // A fallback chain tells which child served it. (Chuỗi dự phòng cho biết provider nào phục vụ.)
+                var owner = custom is CompositeAdsProvider composite ? composite.OwnerOf(data) : null;
+                var ad = new TNNativeAd(data, placement, owner?.Id ?? _provider.Id, custom,
+                    (type, message) => Emit(type, AdFormat.Native, placement, message));
+                Emit(AdEventType.Loaded, AdFormat.Native, placement);
+                SafeInvoke(onCompleted, new NativeAdResult(AdShowStatus.Completed, ad, null));
+            }
+
+            try
+            {
+                custom.LoadNativeAd(placement, (data, error) => _scheduler.Post(() => Complete(data, error)));
+            }
+            catch (Exception e)
+            {
+                TNAdsLog.Exception(e);
+                Complete(null, e.Message);
+            }
+        }
+
         // ------------------------------------------------------------------ loading
 
         void RequestLoad(AdFormat format)
         {
-            if (_disposed || State != AdsInitState.Initialized || format == AdFormat.Banner) return;
+            if (_disposed || State != AdsInitState.Initialized || format == AdFormat.Banner || format == AdFormat.Native) return;
             if (!_config.IsFormatEnabled(format)) return;
             if (format == AdFormat.Interstitial && _adFree.IsAdFree) return;
             if (_config.adFreeGrantsRewardsInstantly && _adFree.IsAdFree && format == AdFormat.Rewarded) return;
@@ -385,6 +520,7 @@ namespace TNGameAds
             {
                 _retryScheduled[format] = false;
                 if (format == AdFormat.Banner) ApplyBanner();
+                else if (format == AdFormat.Native) ApplyNativeOverlay();
                 else RequestLoad(format);
             });
         }
@@ -404,6 +540,33 @@ namespace TNGameAds
             {
                 // A banner may finish loading after HideBanner / Ad-Free. (Banner có thể tải xong sau khi đã ẩn.)
                 if (!_bannerWanted || _adFree.IsAdFree || !_config.enableBanner) ApplyBannerHidden();
+                return;
+            }
+
+            if (format == AdFormat.Native)
+            {
+                // May finish loading after HideNativeOverlay / Ad-Free. (Có thể tải xong sau khi đã ẩn.)
+                if (!_nativeWanted || _adFree.IsAdFree || !_config.enableNative)
+                {
+                    try
+                    {
+                        var overlay = _provider as INativeOverlayProvider;
+                        if (_adFree.IsAdFree)
+                        {
+                            overlay?.DestroyNativeOverlay();
+                            _nativeCreated = false;
+                        }
+                        else
+                        {
+                            overlay?.HideNativeOverlay();
+                        }
+                    }
+                    catch (Exception e)
+                    {
+                        TNAdsLog.Exception(e);
+                    }
+                }
+
                 return;
             }
 
@@ -435,6 +598,22 @@ namespace TNGameAds
             _loading[format] = false;
             Emit(AdEventType.LoadFailed, format, null, error);
 
+            if (format == AdFormat.Native)
+            {
+                try
+                {
+                    (_provider as INativeOverlayProvider)?.DestroyNativeOverlay();
+                }
+                catch (Exception e)
+                {
+                    TNAdsLog.Exception(e);
+                }
+
+                _nativeCreated = false;
+                if (_nativeWanted) ScheduleRetry(format);
+                return;
+            }
+
             if (format == AdFormat.Banner)
             {
                 try
@@ -460,6 +639,11 @@ namespace TNGameAds
         void IAdsProviderListener.OnAdClicked(AdFormat format, string placement) =>
             Emit(AdEventType.Clicked, format, placement);
 
+        void IAdsProviderListener.OnAdRewarded(AdFormat format, AdReward reward)
+        {
+            if (_showingFullscreen && format == AdFormat.Rewarded) _currentReward = reward;
+        }
+
         void IAdsProviderListener.OnAdRevenuePaid(AdRevenue revenue)
         {
             TNAdsLog.Info($"Revenue: {revenue}");
@@ -472,12 +656,57 @@ namespace TNGameAds
         {
             TNAdsLog.Info($"Ad-Free changed: {adFree}");
             ApplyBanner();
+            ApplyNativeOverlay();
             if (!adFree)
             {
                 RequestLoad(AdFormat.Interstitial);
                 RequestLoad(AdFormat.Rewarded);
             }
 
+            NotifyRewardedAvailability();
+        }
+
+        // ------------------------------------------------------------------ server (SSV / remote settings)
+
+        /// <summary>
+        /// Player id for server-side reward verification. Safe before or after init.
+        /// (ID người chơi cho xác thực phần thưởng phía server; gọi trước hay sau init đều được.)
+        /// </summary>
+        public void SetUserId(string userId)
+        {
+            _userId = string.IsNullOrEmpty(userId) ? null : userId;
+            if (_context != null) _context.UserId = _userId;
+            if (State == AdsInitState.Initialized) ApplyServerSideVerification(null);
+        }
+
+        void ApplyServerSideVerification(string customData)
+        {
+            if (!(_provider is IServerSideVerificationProvider ssv)) return;
+            if (_userId == null && customData == null) return;
+            try
+            {
+                ssv.SetServerSideVerification(_userId, customData);
+            }
+            catch (Exception e)
+            {
+                TNAdsLog.Exception(e);
+            }
+        }
+
+        /// <summary>
+        /// Re-reads runtime-changeable settings from the config (frequency cap, enabled formats, banner).
+        /// Called by TNAds.ApplyRemoteSettings. (Đọc lại các thiết lập đổi được lúc chạy.)
+        /// </summary>
+        public void RefreshSettings()
+        {
+            _policy.Cooldown = _config.interstitialCooldown;
+            _policy.FirstDelay = _config.firstInterstitialDelay;
+            _policy.EveryNth = Math.Max(1, _config.interstitialEveryNthRequest);
+            TNAdsLog.Verbose = _config.verboseLogging;
+            ApplyBanner();
+            ApplyNativeOverlay();
+            RequestLoad(AdFormat.Rewarded);
+            RequestLoad(AdFormat.Interstitial);
             NotifyRewardedAvailability();
         }
 
@@ -553,6 +782,7 @@ namespace TNGameAds
             try
             {
                 _provider.DestroyBanner();
+                (_provider as INativeOverlayProvider)?.DestroyNativeOverlay();
             }
             catch (Exception e)
             {

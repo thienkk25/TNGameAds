@@ -21,7 +21,7 @@ namespace TNGameAds.Editor
             return new SettingsProvider(SettingsPath, SettingsScope.Project)
             {
                 label = "TNGameAds",
-                keywords = new[] { "ads", "admob", "levelplay", "rewarded", "interstitial", "banner", "quảng cáo" },
+                keywords = new[] { "ads", "admob", "levelplay", "rewarded", "interstitial", "banner", "native", "quảng cáo" },
                 guiHandler = _ =>
                 {
                     var config = FindConfig();

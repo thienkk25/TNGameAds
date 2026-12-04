@@ -9,7 +9,8 @@ namespace TNGameAds
     /// test every flow — reward, cancel, no-fill — without any SDK or internet.
     /// (Provider giả cho Editor: vẽ overlay đơn giản để test mọi luồng mà không cần SDK hay mạng.)
     /// </summary>
-    public sealed class MockAdsProvider : IAdsProvider, IDisposable
+    public sealed class MockAdsProvider : IAdsProvider, IServerSideVerificationProvider, INativeOverlayProvider,
+        ICustomNativeAdProvider, IDisposable
     {
         /// <summary>Seconds to "load" an ad. (Thời gian giả lập tải.)</summary>
         public static float LoadSeconds = 1f;
@@ -17,6 +18,21 @@ namespace TNGameAds
         public static float FillRate = 1f;
         /// <summary>Seconds before the rewarded "Claim" button appears. (Số giây trước khi được nhận thưởng.)</summary>
         public static float RewardedSeconds = 3f;
+        /// <summary>Reward reported when a mock rewarded ad completes. (Phần thưởng giả lập.)</summary>
+        public static string RewardType = "coins";
+        public static double RewardAmount = 1;
+        /// <summary>Returned by LoadNativeAd; edit it to preview your own layout. (Dữ liệu quảng cáo gốc giả lập.)</summary>
+        public static NativeAdData SampleNativeAd = new NativeAdData
+        {
+            id = "mock-native",
+            headline = "Mock Native Ad (Quảng cáo gốc giả lập)",
+            body = "This is how a native ad looks in your own layout. (Quảng cáo gốc trong giao diện của bạn.)",
+            callToAction = "Install (Cài đặt)",
+            advertiser = "TNGameAds",
+            starRating = 4.5f,
+            price = "Free",
+            store = "Store"
+        };
 
         AdsProviderContext _ctx;
         bool _rewardedReady;
@@ -67,7 +83,12 @@ namespace TNGameAds
             else _interstitialReady = false;
 
             _ctx.Listener.OnAdOpened(format, placement);
-            _overlay.ShowFullscreen(format, placement, RewardedSeconds, status => _ctx.Post(() => onFinished(status, "mock")));
+            _overlay.ShowFullscreen(format, placement, RewardedSeconds, status => _ctx.Post(() =>
+            {
+                if (format == AdFormat.Rewarded && status == AdShowStatus.Completed)
+                    _ctx.Listener.OnAdRewarded(format, new AdReward(RewardType, RewardAmount));
+                onFinished(status, "mock");
+            }));
         }
 
         public void ShowBanner(BannerPosition position, string placement)
@@ -85,10 +106,49 @@ namespace TNGameAds
 
         public void DestroyBanner() => HideBanner();
 
+        // ---- native overlay (quảng cáo gốc overlay)
+        public void ShowNativeOverlay(NativeOverlayOptions options, string placement)
+        {
+            if (_overlay == null) return;
+            var wasVisible = _overlay.NativeOptions != null;
+            _overlay.NativeOptions = options;
+            if (!wasVisible) _ctx.Delay(0.3f, () => _ctx.Listener.OnAdLoaded(AdFormat.Native));
+        }
+
+        public void HideNativeOverlay()
+        {
+            if (_overlay != null) _overlay.NativeOptions = null;
+        }
+
+        public void DestroyNativeOverlay() => HideNativeOverlay();
+
+        // ---- custom native (quảng cáo gốc tự thiết kế)
+        public void LoadNativeAd(string placement, Action<NativeAdData, string> onCompleted)
+        {
+            _ctx.Delay(LoadSeconds, () =>
+            {
+                if (UnityEngine.Random.value > FillRate)
+                {
+                    onCompleted(null, "mock no fill");
+                    return;
+                }
+
+                var json = JsonUtility.ToJson(SampleNativeAd);
+                onCompleted(JsonUtility.FromJson<NativeAdData>(json), null);
+            });
+        }
+
+        public void OnNativeImpression(NativeAdData ad) => _ctx?.Log($"Mock native impression: {ad.headline}");
+        public void OnNativeClick(NativeAdData ad) => _ctx?.Log($"Mock native click: {ad.headline}");
+        public void DestroyNativeAd(NativeAdData ad) { }
+
         public void SetPrivacy(AdsPrivacy privacy) =>
             _ctx?.Log($"Mock privacy: consent={privacy.HasConsent}, doNotSell={privacy.DoNotSell}, child={privacy.ChildDirected}");
 
         public void OpenDebugger() => _ctx?.Log("Mock provider has no debugger.");
+
+        public void SetServerSideVerification(string userId, string customData) =>
+            _ctx?.Log($"Mock SSV: userId={userId}, customData={customData}");
 
         public void Dispose()
         {
@@ -110,6 +170,8 @@ namespace TNGameAds
 
         BannerPosition _bannerPosition;
         public bool BannerVisible { get; private set; }
+        /// <summary>Non-null while the mock native overlay is visible. (Khác null khi overlay giả đang hiện.)</summary>
+        public NativeOverlayOptions NativeOptions { get; set; }
 
         public void ShowFullscreen(AdFormat format, string placement, float rewardSeconds, Action<AdShowStatus> onClosed)
         {
@@ -147,8 +209,49 @@ namespace TNGameAds
             cb?.Invoke(status);
         }
 
+        void DrawNative()
+        {
+            var o = NativeOptions;
+            var h = o.template == NativeTemplate.Small ? Screen.height * 0.12f : Screen.height * 0.3f;
+            Rect r;
+            switch (o.position)
+            {
+                case NativeOverlayPosition.Custom:
+                    r = new Rect(o.screenRect.xMin, Screen.height - o.screenRect.yMax, o.screenRect.width, o.screenRect.height);
+                    break;
+                case NativeOverlayPosition.Top:
+                    r = new Rect(0, 0, Screen.width, h);
+                    break;
+                case NativeOverlayPosition.Center:
+                    r = new Rect(0, (Screen.height - h) / 2f, Screen.width, h);
+                    break;
+                default:
+                    r = new Rect(0, Screen.height - h, Screen.width, h);
+                    break;
+            }
+
+            var old = GUI.color;
+            GUI.color = o.backgroundColor;
+            GUI.DrawTexture(r, Texture2D.whiteTexture);
+            GUI.color = old;
+            var style = new GUIStyle(GUI.skin.label) { wordWrap = true, normal = { textColor = o.primaryTextColor } };
+            GUI.Label(new Rect(r.x + 10, r.y + 6, r.width - 20, r.height - 50),
+                $"[Ad] Mock Native {o.template} (Quảng cáo gốc giả lập)", style);
+            GUI.color = o.callToActionBackground;
+            var cta = new Rect(r.x + 10, r.yMax - 40, r.width - 20, 32);
+            GUI.DrawTexture(cta, Texture2D.whiteTexture);
+            GUI.color = old;
+            GUI.Label(cta, "  Install (Cài đặt)", new GUIStyle(GUI.skin.label) { normal = { textColor = o.callToActionTextColor } });
+        }
+
         void OnGUI()
         {
+            if (NativeOptions != null && !_fullscreen)
+            {
+                GUI.matrix = Matrix4x4.identity;
+                DrawNative();
+            }
+
             var scale = Mathf.Max(1f, Screen.height / 720f);
             GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
             var w = Screen.width / scale;

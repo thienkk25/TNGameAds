@@ -30,8 +30,48 @@ namespace TNGameAds.Tests
             Assert.IsTrue(TNAds.IsRewardedReady, "rewarded should load");
             Assert.IsTrue(TNAds.IsInterstitialReady, "interstitial should load");
 
+            // Remote settings after init: runtime copy changes, the original config does not.
+            // (Cấu hình từ server sau init: bản sao thay đổi, config gốc giữ nguyên.)
+            Assert.IsTrue(TNAds.ApplyRemoteSettings("{\"interstitialCooldown\":99}"));
+            Assert.AreEqual(99, TNAds.Config.interstitialCooldown);
+            Assert.AreNotEqual(99, config.interstitialCooldown);
+            Assert.IsFalse(TNAds.ApplyRemoteSettings("{broken"));
+
+            TNAds.SetUserId("player-1");
+            Assert.AreEqual("player-1", TNAds.Manager.UserId);
+
             TNAds.ShowBanner();
             Assert.IsTrue(TNAds.IsBannerRequested);
+
+            // A. Native overlay (quảng cáo gốc overlay)
+            var nativeLoaded = false;
+            void OnEvent(AdEventInfo e)
+            {
+                if (e.Format == AdFormat.Native && e.Type == AdEventType.Loaded) nativeLoaded = true;
+            }
+
+            TNAds.OnAdEvent += OnEvent;
+            TNAds.ShowNativeOverlay(new NativeOverlayOptions { template = NativeTemplate.Small });
+            Assert.IsTrue(TNAds.IsNativeOverlayRequested);
+            timeout = Time.realtimeSinceStartup + 5f;
+            while (!nativeLoaded && Time.realtimeSinceStartup < timeout) yield return null;
+            TNAds.OnAdEvent -= OnEvent;
+            Assert.IsTrue(nativeLoaded, "mock native overlay should load");
+            TNAds.HideNativeOverlay();
+            Assert.IsFalse(TNAds.IsNativeOverlayRequested);
+
+            // B. Custom native (quảng cáo gốc tự thiết kế)
+            var oldFill = MockAdsProvider.FillRate;
+            MockAdsProvider.FillRate = 1f;
+            var task = TNAds.LoadNativeAdAsync("card");
+            timeout = Time.realtimeSinceStartup + 5f;
+            while (!task.IsCompleted && Time.realtimeSinceStartup < timeout) yield return null;
+            MockAdsProvider.FillRate = oldFill;
+            Assert.IsTrue(task.IsCompleted, "custom native should answer");
+            Assert.IsTrue(task.Result.IsLoaded, task.Result.ToString());
+            Assert.AreEqual(MockAdsProvider.SampleNativeAd.headline, task.Result.Ad.Data.headline);
+            Assert.AreNotSame(MockAdsProvider.SampleNativeAd, task.Result.Ad.Data, "each load gets its own copy");
+            task.Result.Ad.Dispose();
 
             TNAds.SetAdFree(true);
             Assert.IsFalse(TNAds.IsInterstitialReady, "ad-free blocks interstitials");

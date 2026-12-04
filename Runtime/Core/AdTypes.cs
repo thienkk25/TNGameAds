@@ -8,7 +8,26 @@ namespace TNGameAds
         /// <summary>Full-screen ad between game moments. (Quảng cáo toàn màn hình.)</summary>
         Interstitial,
         /// <summary>Small banner anchored to the top or bottom. (Quảng cáo biểu ngữ.)</summary>
-        Banner
+        Banner,
+        /// <summary>Native ad: template overlay or custom UI. (Quảng cáo gốc: theo mẫu hoặc tự thiết kế.)</summary>
+        Native
+    }
+
+    /// <summary>Native overlay template size. (Kích thước mẫu quảng cáo gốc.)</summary>
+    public enum NativeTemplate
+    {
+        Small,
+        Medium
+    }
+
+    /// <summary>Where the native overlay is placed. (Vị trí quảng cáo gốc dạng overlay.)</summary>
+    public enum NativeOverlayPosition
+    {
+        Bottom,
+        Top,
+        Center,
+        /// <summary>Use <see cref="NativeOverlayOptions.screenRect"/> (e.g. from TNNativeAdSpot). (Theo vùng màn hình tuỳ chỉnh.)</summary>
+        Custom
     }
 
     /// <summary>Where the banner is anchored. (Vị trí banner.)</summary>

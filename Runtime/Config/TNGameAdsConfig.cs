@@ -20,6 +20,8 @@ namespace TNGameAds
         public string interstitial = "";
         [Tooltip("Banner ad unit id. (ID quảng cáo biểu ngữ.)")]
         public string banner = "";
+        [Tooltip("Native ad unit id (AdMob native overlay). (ID quảng cáo gốc.)")]
+        public string native = "";
 
         public string Get(AdFormat format)
         {
@@ -28,6 +30,7 @@ namespace TNGameAds
                 case AdFormat.Rewarded: return rewarded;
                 case AdFormat.Interstitial: return interstitial;
                 case AdFormat.Banner: return banner;
+                case AdFormat.Native: return native;
                 default: return null;
             }
         }
@@ -95,6 +98,10 @@ namespace TNGameAds
         [Tooltip("Active provider id: admob, levelplay, mock or your own. (Provider đang dùng.)")]
         public string activeProvider = AdsProviderIds.AdMob;
 
+        [Tooltip("Providers tried in order when the active one has no ad (e.g. your own house-ads server, then AdMob). " +
+                 "(Provider dự phòng, thử lần lượt khi provider chính không có quảng cáo.)")]
+        public List<string> fallbackProviders = new List<string>();
+
         [Tooltip("Use the mock provider inside the Unity Editor so you can test flows without an SDK. " +
                  "(Dùng quảng cáo giả trong Editor để test luồng mà không cần SDK.)")]
         public bool useMockInEditor = true;
@@ -116,6 +123,13 @@ namespace TNGameAds
         [Tooltip("Initialize automatically before the first scene loads. (Tự khởi tạo trước khi load scene đầu.)")]
         public bool autoInitialize = true;
 
+        [Tooltip("Auto-initialize waits for TNAds.ApplyRemoteSettings(json) from your server, up to the timeout. " +
+                 "(Tự khởi tạo sẽ chờ cấu hình từ server của bạn, tối đa đến timeout.)")]
+        public bool waitForRemoteSettings;
+
+        [Tooltip("Seconds to wait for remote settings before starting with the local config. (Số giây chờ cấu hình từ server.)")]
+        [Min(0)] public float remoteSettingsTimeout = 5f;
+
         [Tooltip("Show the banner as soon as the SDK is ready. (Tự hiện banner khi SDK sẵn sàng.)")]
         public bool showBannerOnStart;
 
@@ -123,6 +137,8 @@ namespace TNGameAds
         public bool enableRewarded = true;
         public bool enableInterstitial = true;
         public bool enableBanner = true;
+        [Tooltip("Native ads (overlay + custom). (Quảng cáo gốc.)")]
+        public bool enableNative = true;
 
         [Header("Banner")]
         public BannerPosition bannerPosition = BannerPosition.Bottom;
@@ -160,6 +176,19 @@ namespace TNGameAds
         [Header("Debug")]
         public bool verboseLogging = true;
 
+        /// <summary>Returns the profile for a provider id, or null. Never modifies the config. (Tìm profile, không tạo mới.)</summary>
+        public ProviderProfile FindProfile(string providerId)
+        {
+            if (providers == null) return null;
+            foreach (var p in providers)
+            {
+                if (p != null && string.Equals(p.providerId, providerId, StringComparison.OrdinalIgnoreCase))
+                    return p;
+            }
+
+            return null;
+        }
+
         /// <summary>Returns the profile for a provider id, creating it if missing. (Lấy profile theo provider.)</summary>
         public ProviderProfile GetProfile(string providerId)
         {
@@ -182,6 +211,7 @@ namespace TNGameAds
                 case AdFormat.Rewarded: return enableRewarded;
                 case AdFormat.Interstitial: return enableInterstitial;
                 case AdFormat.Banner: return enableBanner;
+                case AdFormat.Native: return enableNative;
                 default: return false;
             }
         }
@@ -193,6 +223,70 @@ namespace TNGameAds
             if (useMockInEditor) return AdsProviderIds.Mock;
 #endif
             return string.IsNullOrEmpty(activeProvider) ? AdsProviderIds.Mock : activeProvider.Trim().ToLowerInvariant();
+        }
+
+        /// <summary>
+        /// Provider ids to use, in priority order: active provider then fallbacks (mock only in Editor).
+        /// (Danh sách provider theo thứ tự ưu tiên: provider chính rồi tới dự phòng.)
+        /// </summary>
+        public List<string> ResolveProviderChain() => BuildChain(ResolveProviderId());
+
+        /// <summary>The chain used on device, ignoring the Editor mock. (Chuỗi provider dùng trên thiết bị.)</summary>
+        public List<string> ResolveProviderChainForDevice() =>
+            BuildChain(string.IsNullOrEmpty(activeProvider) ? AdsProviderIds.Mock : activeProvider.Trim().ToLowerInvariant());
+
+        List<string> BuildChain(string primary)
+        {
+            var chain = new List<string> { primary };
+            if (chain[0] == AdsProviderIds.Mock) return chain;
+            if (fallbackProviders == null) return chain;
+            foreach (var id in fallbackProviders)
+            {
+                if (string.IsNullOrWhiteSpace(id)) continue;
+                var normalized = id.Trim().ToLowerInvariant();
+                if (!chain.Contains(normalized)) chain.Add(normalized);
+            }
+
+            return chain;
+        }
+
+        /// <summary>
+        /// Overwrites only the fields present in <paramref name="json"/> (same names as this asset).
+        /// Lists such as providers / fallbackProviders are replaced as a whole.
+        /// (Ghi đè chỉ các trường có trong JSON — tên trường giống file cấu hình; danh sách bị thay cả cụm.)
+        /// </summary>
+        public bool TryApplyJson(string json, out string error)
+        {
+            error = null;
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                error = "empty json";
+                return false;
+            }
+
+            try
+            {
+                JsonUtility.FromJsonOverwrite(json, this);
+                if (providers == null) providers = new List<ProviderProfile>();
+                if (fallbackProviders == null) fallbackProviders = new List<string>();
+                if (testDeviceIds == null) testDeviceIds = new List<string>();
+                if (privacy == null) privacy = new PrivacyOptions();
+                interstitialEveryNthRequest = Math.Max(1, interstitialEveryNthRequest);
+                return true;
+            }
+            catch (Exception e)
+            {
+                error = e.Message;
+                return false;
+            }
+        }
+
+        /// <summary>Runtime copy, so remote changes never touch the asset on disk. (Bản sao lúc chạy, không sửa file asset.)</summary>
+        public TNGameAdsConfig CreateRuntimeCopy()
+        {
+            var copy = Instantiate(this);
+            copy.name = name;
+            return copy;
         }
 
         /// <summary>Loads the config from Resources/TNGameAdsConfig. (Đọc cấu hình từ Resources.)</summary>
