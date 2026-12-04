@@ -142,6 +142,15 @@ namespace TNGameAds.Tests
         }
 
         [Test]
+        public void TryApplyJson_CanTurnOffNative()
+        {
+            var config = ScriptableObject.CreateInstance<TNGameAdsConfig>();
+            Assert.IsTrue(config.TryApplyJson("{\"enableNative\":false}", out var error), error);
+            Assert.IsFalse(config.IsFormatEnabled(AdFormat.Native));
+            Object.DestroyImmediate(config);
+        }
+
+        [Test]
         public void TryApplyJson_ReplacesProviderProfiles()
         {
             var config = ScriptableObject.CreateInstance<TNGameAdsConfig>();

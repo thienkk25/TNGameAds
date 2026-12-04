@@ -33,7 +33,8 @@ namespace TNGameAds.Tests
     }
 
     /// <summary>Scriptable fake provider. (Provider giả lập để test.)</summary>
-    internal sealed class FakeProvider : IAdsProvider, IServerSideVerificationProvider, IAdFormatSupport
+    internal sealed class FakeProvider : IAdsProvider, IServerSideVerificationProvider, IAdFormatSupport,
+        INativeOverlayProvider, ICustomNativeAdProvider
     {
         readonly string _id;
         public FakeProvider(string id = "fake") => _id = id;
@@ -124,6 +125,86 @@ namespace TNGameAds.Tests
         }
 
         public void SetPrivacy(AdsPrivacy privacy) => LastPrivacy = privacy;
+        public void OpenDebugger() { }
+
+        // ---- native overlay (quảng cáo gốc overlay)
+        public NativeOverlayOptions NativeOptions;
+        public string NativePlacement;
+        public bool NativeVisible;
+        public int NativeShowCalls, NativeDestroyed;
+
+        public void ShowNativeOverlay(NativeOverlayOptions options, string placement)
+        {
+            NativeShowCalls++;
+            NativeOptions = options;
+            NativePlacement = placement;
+            NativeVisible = true;
+        }
+
+        public void HideNativeOverlay() => NativeVisible = false;
+
+        public void DestroyNativeOverlay()
+        {
+            NativeVisible = false;
+            NativeDestroyed++;
+        }
+
+        public void LoadNativeOverlay() => Context.Listener.OnAdLoaded(AdFormat.Native);
+        public void FailNativeOverlay() => Context.Listener.OnAdLoadFailed(AdFormat.Native, "no native");
+
+        // ---- custom native (quảng cáo gốc tự thiết kế)
+        public Action<NativeAdData, string> PendingNativeLoad;
+        public int NativeLoadCalls;
+        public readonly List<NativeAdData> Impressions = new List<NativeAdData>();
+        public readonly List<NativeAdData> Clicks = new List<NativeAdData>();
+        public readonly List<NativeAdData> DestroyedAds = new List<NativeAdData>();
+
+        public void LoadNativeAd(string placement, Action<NativeAdData, string> onCompleted)
+        {
+            NativeLoadCalls++;
+            PendingNativeLoad = onCompleted;
+        }
+
+        public NativeAdData CompleteNativeLoad(string headline = "Ad")
+        {
+            var data = new NativeAdData
+            {
+                headline = headline,
+                clickUrl = "https://example.com/store",
+                impressionTrackingUrls = new List<string> { "https://t.example.com/imp" },
+                clickTrackingUrls = new List<string> { "https://t.example.com/click" }
+            };
+            var cb = PendingNativeLoad;
+            PendingNativeLoad = null;
+            cb(data, null);
+            return data;
+        }
+
+        public void FailNativeLoad()
+        {
+            var cb = PendingNativeLoad;
+            PendingNativeLoad = null;
+            cb(null, "no fill");
+        }
+
+        public void OnNativeImpression(NativeAdData ad) => Impressions.Add(ad);
+        public void OnNativeClick(NativeAdData ad) => Clicks.Add(ad);
+        public void DestroyNativeAd(NativeAdData ad) => DestroyedAds.Add(ad);
+    }
+
+    /// <summary>Provider with only the required interface (no native). (Provider tối thiểu, không có native.)</summary>
+    internal sealed class MinimalProvider : IAdsProvider
+    {
+        public string Id => "minimal";
+        public void Initialize(AdsProviderContext context, Action<bool, string> onCompleted) => onCompleted(true, null);
+        public void Load(AdFormat format) { }
+        public bool IsReady(AdFormat format) => false;
+        public void Show(AdFormat format, string placement, Action<AdShowStatus, string> onFinished) =>
+            onFinished(AdShowStatus.NotReady, null);
+        public void ShowBanner(BannerPosition position, string placement) { }
+        public void HideBanner() { }
+        public void DestroyBanner() { }
+        public void SetPrivacy(AdsPrivacy privacy) { }
         public void OpenDebugger() { }
     }
 

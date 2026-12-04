@@ -43,6 +43,36 @@ namespace TNGameAds.Tests
             TNAds.ShowBanner();
             Assert.IsTrue(TNAds.IsBannerRequested);
 
+            // A. Native overlay (quảng cáo gốc overlay)
+            var nativeLoaded = false;
+            void OnEvent(AdEventInfo e)
+            {
+                if (e.Format == AdFormat.Native && e.Type == AdEventType.Loaded) nativeLoaded = true;
+            }
+
+            TNAds.OnAdEvent += OnEvent;
+            TNAds.ShowNativeOverlay(new NativeOverlayOptions { template = NativeTemplate.Small });
+            Assert.IsTrue(TNAds.IsNativeOverlayRequested);
+            timeout = Time.realtimeSinceStartup + 5f;
+            while (!nativeLoaded && Time.realtimeSinceStartup < timeout) yield return null;
+            TNAds.OnAdEvent -= OnEvent;
+            Assert.IsTrue(nativeLoaded, "mock native overlay should load");
+            TNAds.HideNativeOverlay();
+            Assert.IsFalse(TNAds.IsNativeOverlayRequested);
+
+            // B. Custom native (quảng cáo gốc tự thiết kế)
+            var oldFill = MockAdsProvider.FillRate;
+            MockAdsProvider.FillRate = 1f;
+            var task = TNAds.LoadNativeAdAsync("card");
+            timeout = Time.realtimeSinceStartup + 5f;
+            while (!task.IsCompleted && Time.realtimeSinceStartup < timeout) yield return null;
+            MockAdsProvider.FillRate = oldFill;
+            Assert.IsTrue(task.IsCompleted, "custom native should answer");
+            Assert.IsTrue(task.Result.IsLoaded, task.Result.ToString());
+            Assert.AreEqual(MockAdsProvider.SampleNativeAd.headline, task.Result.Ad.Data.headline);
+            Assert.AreNotSame(MockAdsProvider.SampleNativeAd, task.Result.Ad.Data, "each load gets its own copy");
+            task.Result.Ad.Dispose();
+
             TNAds.SetAdFree(true);
             Assert.IsFalse(TNAds.IsInterstitialReady, "ad-free blocks interstitials");
             AdResult? result = null;
