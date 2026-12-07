@@ -18,6 +18,9 @@ namespace TNGameAds
         [Tooltip("Make the button non-interactable while no ad is ready. (Khoá nút khi chưa có quảng cáo.)")]
         public bool disableWhenNotReady = true;
 
+        [Tooltip("Load the ad when this button appears (needed when Rewarded Load Mode is OnDemand). " +
+                 "(Tải quảng cáo khi nút xuất hiện — cần khi đặt OnDemand.)")]
+        public bool loadOnEnable = true;
         [Tooltip("Optional object shown while the ad is loading (spinner). (Hiển thị khi đang tải.)")]
         public GameObject loadingIndicator;
 
@@ -39,6 +42,7 @@ namespace TNGameAds
         void OnEnable()
         {
             TNAds.OnRewardedAvailabilityChanged += OnAvailabilityChanged;
+            if (loadOnEnable) TNAds.Load(AdFormat.Rewarded);
             Refresh();
         }
 

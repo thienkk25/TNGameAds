@@ -37,6 +37,17 @@ namespace TNGameAds.Tests
             Assert.AreNotEqual(99, config.interstitialCooldown);
             Assert.IsFalse(TNAds.ApplyRemoteSettings("{broken"));
 
+            // Key/value parameters (Firebase Remote Config): per-field keys win over the JSON key.
+            // (Tham số key/giá trị: tham số từng trường được ưu tiên hơn tham số JSON.)
+            Assert.IsTrue(TNAds.ApplyRemoteValues(new System.Collections.Generic.Dictionary<string, string>
+            {
+                { "tnads_config", "{\"interstitialCooldown\":5,\"firstInterstitialDelay\":7}" },
+                { "tnads_interstitial_cooldown", "11" },
+                { "game_level_count", "40" },
+            }, "tnads_", "tnads_config"));
+            Assert.AreEqual(11, TNAds.Config.interstitialCooldown);
+            Assert.AreEqual(7, TNAds.Config.firstInterstitialDelay);
+
             TNAds.SetUserId("player-1");
             Assert.AreEqual("player-1", TNAds.Manager.UserId);
 

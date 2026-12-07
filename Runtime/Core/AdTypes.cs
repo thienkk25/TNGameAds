@@ -30,6 +30,23 @@ namespace TNGameAds
         Custom
     }
 
+    /// <summary>
+    /// When a full-screen ad (rewarded / interstitial) is loaded. (Khi nào tải quảng cáo toàn màn hình.)
+    /// </summary>
+    public enum AdLoadMode
+    {
+        /// <summary>
+        /// Loaded at startup and again after each show: always instant, but ads that are never shown were requested
+        /// for nothing. (Tải sẵn khi khởi động và sau mỗi lần hiện: hiện ngay, nhưng có thể tải thừa.)
+        /// </summary>
+        Preload,
+        /// <summary>
+        /// Loaded only when you call TNAds.Load or Show, never reloaded by itself: no wasted requests, but the first
+        /// show may wait for the load. (Chỉ tải khi gọi TNAds.Load hoặc Show, không tự tải lại: không thừa, nhưng có thể phải chờ.)
+        /// </summary>
+        OnDemand
+    }
+
     /// <summary>Where the banner is anchored. (Vị trí banner.)</summary>
     public enum BannerPosition
     {

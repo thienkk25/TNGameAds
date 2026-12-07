@@ -3,6 +3,20 @@
 All notable changes to this package are documented here. Format: [Keep a Changelog](https://keepachangelog.com), versioning: [SemVer](https://semver.org).
 (Mọi thay đổi đáng chú ý của package được ghi tại đây.)
 
+## [Unreleased]
+
+### Added (Thêm mới)
+- Firebase Remote Config bridge `TNFirebaseRemoteConfig` (optional assembly `TNGameAds.Firebase`, define `TNGAMEADS_FIREBASE_RC`, compiled only when the Firebase Remote Config SDK is detected): parameters `tnads_<field>` + whole-JSON `tnads_config`, fetch + activate at startup, offline cache of the last values, real-time updates (Firebase Unity SDK 11+, define `TNGAMEADS_FIREBASE_RC_REALTIME`). (Cầu nối Firebase Remote Config.)
+- Config section `firebaseRemoteConfig` (`FirebaseRemoteConfigOptions`). (Mục cấu hình Firebase.)
+- `TNAds.ApplyRemoteValues(values, keyPrefix, jsonKey)` and `RemoteValueMapper` for any key/value remote config service. (Áp dụng tham số dạng key/giá trị.)
+- `TNAds.IsWaitingForRemoteSettings`, `TNAds.ProceedWithoutRemoteSettings()`. (Khởi động luôn khi nguồn cấu hình lỗi.)
+- Editor: SDK status and inspector hints for Firebase Remote Config. (Trạng thái SDK và gợi ý trong Inspector.)
+- Load modes per format: config `rewardedLoadMode` / `interstitialLoadMode` (`AdLoadMode.Preload` default, or `OnDemand`), `rewardedOnDemandWait` / `interstitialOnDemandWait`; `TNAds.Load(AdFormat)`, `TNAds.IsWaitingToShow`. OnDemand ads load only when asked, are not reloaded after a show and stop retrying after 3 failures. (Chế độ tải cho từng loại, tránh tải thừa.)
+- `Load On Enable` on `TNRewardedButton` and `TNInterstitialTrigger`, `TNInterstitialTrigger.Load()`. (Component tự tải khi xuất hiện.)
+
+### Changed (Thay đổi)
+- Several `ApplyRemoteSettings` calls before init are now all applied in order (previously only the last one). (Nhiều lần gọi trước khi khởi tạo đều được áp dụng theo thứ tự.)
+
 ## [1.1.0] - 2026-12-04
 
 ### Added (Thêm mới)

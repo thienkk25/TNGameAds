@@ -57,8 +57,9 @@ namespace TNGameAds.Editor
             foreach (var sdk in TNGameAdsSdkDetector.All)
             {
                 var defineOn = TNGameAdsSdkDetector.IsDefineSet(sdk.Define);
+                var part = sdk.ProviderId == null ? "integration" : "adapter";
                 var msg = sdk.Installed
-                    ? $"{sdk.DisplayName}: installed (đã cài) — adapter {(defineOn ? "ON" : "waiting for recompile")}"
+                    ? $"{sdk.DisplayName}: installed (đã cài) — {part} {(defineOn ? "ON" : "waiting for recompile")}"
                     : $"{sdk.DisplayName}: not installed (chưa cài). {sdk.Note}";
                 EditorGUILayout.HelpBox(msg, sdk.Installed ? MessageType.None : MessageType.Info);
             }
@@ -97,6 +98,19 @@ namespace TNGameAds.Editor
                         EditorGUILayout.HelpBox($"Fallback '{id}': {fb.DisplayName} is not installed — it will be skipped. " +
                                                 "(Provider dự phòng chưa cài SDK, sẽ bị bỏ qua.)", MessageType.Warning);
                 }
+            }
+
+            var firebase = config.firebaseRemoteConfig;
+            if (firebase != null && firebase.enabled)
+            {
+                if (!TNGameAdsSdkDetector.FirebaseRemoteConfig.Installed)
+                    EditorGUILayout.HelpBox("Firebase Remote Config is enabled but its SDK is not installed — it is ignored. " +
+                                            "(Đã bật Firebase Remote Config nhưng chưa cài SDK — sẽ bị bỏ qua.)", MessageType.Warning);
+                else if (!config.waitForRemoteSettings)
+                    EditorGUILayout.HelpBox("Firebase: tick Wait For Remote Settings so provider / ad unit id changes apply at " +
+                                            "startup; otherwise they apply at the next launch (from the cache). (Tick Wait For " +
+                                            "Remote Settings để đổi provider / ID ngay khi mở app; nếu không sẽ áp dụng ở lần mở sau.)",
+                        MessageType.Info);
             }
 
             if (providerId == AdsProviderIds.AdMob)

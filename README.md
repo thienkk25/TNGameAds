@@ -30,6 +30,7 @@ TNAds.ShowRewarded("free_coins", result =>
   - [Interstitial (Quảng cáo toàn màn hình)](#interstitial-quảng-cáo-toàn-màn-hình)
   - [Banner (Quảng cáo biểu ngữ)](#banner-quảng-cáo-biểu-ngữ)
   - [Native ads (Quảng cáo gốc)](#native-ads-quảng-cáo-gốc)
+  - [Loading strategy — avoid wasted loads (Chiến lược tải — tránh tải thừa)](#loading-strategy--avoid-wasted-loads-chiến-lược-tải--tránh-tải-thừa)
   - [Ad-Free / Remove Ads (Không quảng cáo)](#ad-free--remove-ads-không-quảng-cáo)
   - [async / await](#async--await)
   - [No-code components (Component không cần code)](#no-code-components-component-không-cần-code)
@@ -39,7 +40,7 @@ TNAds.ShowRewarded("free_coins", result =>
 - [Configuration reference (Bảng cấu hình)](#configuration-reference-bảng-cấu-hình)
 - [Show results (Kết quả hiển thị)](#show-results-kết-quả-hiển-thị)
 - [Switching provider (Đổi nhà cung cấp)](#switching-provider-đổi-nhà-cung-cấp)
-- [Using your own server (Dùng server riêng)](#using-your-own-server-dùng-server-riêng) — SSV, remote settings, fallback chain
+- [Using your own server (Dùng server riêng)](#using-your-own-server-dùng-server-riêng) — SSV, remote settings, fallback chain, Firebase Remote Config
 - [Writing your own provider adapter (Viết adapter riêng)](#writing-your-own-provider-adapter-viết-adapter-riêng)
 - [Testing in the Editor (Test trong Editor)](#testing-in-the-editor-test-trong-editor)
 - [API reference (Tham chiếu API)](#api-reference-tham-chiếu-api)
@@ -91,7 +92,7 @@ TNAds.ShowRewarded("free_coins", result =>
 - **Native ads, two ways** — an SDK template overlay (AdMob), or ad data for your own UI (your server / own provider). (Quảng cáo gốc theo 2 cách: overlay mẫu của SDK, hoặc dữ liệu để tự dựng giao diện.)
 - **Swap provider from config** — AdMob, LevelPlay, Mock, or your own adapter. (Đổi provider trong cấu hình.)
 - **Zero-code start** — put the config in `Resources`, ads initialize themselves before the first scene. (Tự khởi tạo, không cần code.)
-- **Auto preload + exponential retry** — ads are always loading in the background. (Tự tải trước và tự tải lại khi lỗi.)
+- **Preload or OnDemand per format** — instant ads where they matter, no wasted loads elsewhere; exponential retry. (Tải sẵn hoặc tải khi cần cho từng loại, tự tải lại khi lỗi.)
 - **Interstitial frequency cap** — first-session delay, cooldown, "every Nth request", reset after rewarded. (Giới hạn tần suất.)
 - **Ad-Free that just works** — persisted, hides the banner, blocks interstitials, keeps rewarded (optionally grants rewards instantly). (Không quảng cáo: tự lưu, ẩn banner, chặn interstitial.)
 - **Safe callbacks** — always on the main thread, always exactly once, game exceptions never break the ads flow. (Callback luôn ở main thread, đúng 1 lần.)
@@ -99,6 +100,7 @@ TNAds.ShowRewarded("free_coins", result =>
 - **Analytics + revenue (ILRD) events** — plug into Firebase / AppsFlyer / Adjust. (Sự kiện analytics và doanh thu từng lượt hiển thị.)
 - **GDPR / UMP consent, CCPA, COPPA.** (Hỗ trợ quyền riêng tư.)
 - **Works with your own server** — server-side reward verification (SSV), remote settings JSON, fallback chain to your own ads. (Hỗ trợ server riêng: xác thực phần thưởng, cấu hình từ server, chuỗi provider dự phòng.)
+- **Firebase Remote Config built in** — change frequency, formats, provider and ids from the Firebase console, A/B test them, live updates, offline cache. (Tích hợp sẵn Firebase Remote Config: đổi tần suất, loại quảng cáo, provider, ID trên console, A/B test, cập nhật tức thì.)
 - **Mock provider in the Editor** — test every flow without an SDK or internet. (Quảng cáo giả trong Editor.)
 - **Auto SDK detection** — adapters compile only when their SDK is installed, no missing-reference errors. (Tự phát hiện SDK.)
 - **No-code components** — Rewarded button, Banner spot, Interstitial trigger, Ad-Free toggle, Native overlay spot, Native ad view. (Component kéo-thả.)
@@ -113,6 +115,7 @@ TNAds.ShowRewarded("free_coins", result =>
 | Unity | 2021.3 LTS or newer (2021.3 LTS trở lên) — tested on Unity 6000.6 |
 | Google Mobile Ads (AdMob) | v9 or newer — tested with 11.7.0 (tuỳ chọn / optional) |
 | Unity LevelPlay | 9.x — tested with 9.7.1 (tuỳ chọn / optional) |
+| Firebase Remote Config | Firebase Unity SDK with `FetchAsync(TimeSpan)` / `ActivateAsync` (7+); real-time updates need 11+ (tuỳ chọn / optional) |
 | Platforms (Nền tảng) | Android, iOS (Editor uses the Mock provider) |
 
 You only need the SDK of the provider you use. (Chỉ cần cài SDK của provider bạn dùng.)
@@ -476,6 +479,39 @@ With a fallback chain (`house > admob`), `LoadNativeAd` tries each provider that
 > ℹ️ AdMob's Unity plugin only offers native **templates** (A), not raw assets — so B with AdMob ads isn't possible. Check your network's policy (e.g. the "Ad" label) when you draw your own native UI.
 > (Plugin Unity của AdMob chỉ có native dạng **mẫu** (A), không trả dữ liệu thô — nên B không dùng được với quảng cáo AdMob. Khi tự vẽ UI, hãy tuân thủ chính sách của mạng quảng cáo, ví dụ nhãn "Ad".)
 
+### Loading strategy — avoid wasted loads (Chiến lược tải — tránh tải thừa)
+
+Each full-screen format has a **Load Mode** in the config (`Loading` section):
+(Mỗi loại quảng cáo toàn màn hình có **Load Mode** trong cấu hình, mục `Loading`:)
+
+| Mode | When it loads (Khi nào tải) | Good for (Phù hợp) |
+|---|---|---|
+| **Preload** (default) | At startup and again after every show. Always instant. (Khi khởi động và sau mỗi lần hiện. Luôn hiện ngay.) | Ads shown often: interstitial every level, a rewarded button always on screen. (Quảng cáo hiện thường xuyên.) |
+| **OnDemand** | Only when you call `TNAds.Load(...)` or show it; never reloaded by itself. (Chỉ khi gọi `TNAds.Load` hoặc khi hiện; không tự tải lại.) | Ads shown rarely: revive, shop bonus, a placement only after level 10. (Quảng cáo ít khi hiện.) |
+
+Banner and native ads already load only when you show them. (Banner và native vốn chỉ tải khi bạn hiện chúng.)
+
+With **OnDemand**, load a little before you need the ad — when the screen that may show it opens:
+(Với **OnDemand**, hãy tải trước một chút — lúc mở màn hình có thể hiện quảng cáo:)
+
+```csharp
+void OnShopOpened()  => TNAds.Load(AdFormat.Rewarded);       // usually ready by the time the player taps (thường kịp sẵn sàng khi người chơi bấm)
+void OnLevelStarted() => TNAds.Load(AdFormat.Interstitial);  // ready at the level end (sẵn sàng khi hết màn)
+```
+
+If the ad is not loaded when you show it (Nếu lúc hiện mà quảng cáo chưa tải xong):
+- **Rewarded** waits up to **Rewarded On Demand Wait** (5 s) and shows the ad as soon as it arrives; otherwise the result is `NotReady`. Show a spinner meanwhile — `TNAds.IsWaitingToShow` is true. (Video thưởng chờ tối đa 5 giây rồi hiện ngay khi tải xong; quá thời gian thì trả `NotReady`. Hiện spinner trong lúc chờ.)
+- **Interstitial** answers `NotReady` at once by default (**Interstitial On Demand Wait** = 0) so the game flow never waits; the load started for the next time. (Interstitial mặc định trả `NotReady` ngay để game không phải chờ; quảng cáo được tải cho lần sau.)
+- A failed OnDemand load retries at most 3 times, then stops until the next `Load` / show — a placement nobody uses stops requesting. (Tải lỗi chỉ thử lại tối đa 3 lần rồi dừng tới lần `Load` / hiện tiếp theo.)
+- Frequency cap and Ad-Free are checked **before** loading, so a blocked interstitial is never loaded. (Giới hạn tần suất và Ad-Free được kiểm tra **trước** khi tải.)
+
+The **Rewarded Button** and **Interstitial Trigger** components call `TNAds.Load` when they appear (`Load On Enable`, on by default), so with OnDemand they need no code.
+(Component **Rewarded Button** và **Interstitial Trigger** tự gọi `TNAds.Load` khi xuất hiện, nên dùng OnDemand không cần viết code.)
+
+Load modes can be changed remotely too, e.g. Firebase parameter `tnads_rewarded_load_mode` = `OnDemand`. (Có thể đổi từ xa, ví dụ tham số Firebase `tnads_rewarded_load_mode` = `OnDemand`.)
+
+> Trade-off (Đánh đổi): OnDemand saves requests and bandwidth and raises your show rate, but a player can occasionally get no ad when the network is slow. Keep **Preload** for the placements that earn most. (OnDemand tiết kiệm lượt tải, nhưng mạng chậm thì đôi khi không kịp có quảng cáo. Giữ **Preload** cho vị trí mang lại nhiều doanh thu nhất.)
+
 ### Ad-Free / Remove Ads (Không quảng cáo)
 
 ```csharp
@@ -628,6 +664,7 @@ TNAds.OpenDebugger(); // AdMob Ad Inspector / LevelPlay Test Suite
 | Auto Initialize | ✔ | Start before the first scene. (Tự khởi tạo trước scene đầu.) |
 | Wait For Remote Settings | ✘ | Auto-initialize waits for `TNAds.ApplyRemoteSettings(json)`. (Chờ cấu hình từ server.) |
 | Remote Settings Timeout | 5 s | Then start with the local config. (Hết thời gian thì dùng cấu hình local.) |
+| Firebase Remote Config › … | Enabled ✘ | Remote settings from Firebase. See [Firebase Remote Config](#5-firebase-remote-config). (Cấu hình từ Firebase.) |
 | Show Banner On Start | ✘ | Show the banner as soon as ready. (Tự hiện banner khi sẵn sàng.) |
 | Enable Rewarded / Interstitial / Banner / Native | ✔ | Turn a format on/off. (Bật/tắt từng loại.) |
 | Banner Position | Bottom | Default banner position. (Vị trí banner mặc định.) |
@@ -638,6 +675,9 @@ TNAds.OpenDebugger(); // AdMob Ad Inspector / LevelPlay Test Suite
 | Rewarded Resets Interstitial Cooldown | ✔ | After a rewarded video, wait a full cooldown. (Sau video thưởng sẽ chờ đủ giãn cách.) |
 | Ad Free Grants Rewards Instantly | ✘ | Ad-Free players skip rewarded videos and still get the reward. (Người chơi Ad-Free nhận thưởng ngay.) |
 | Pause Game During Ads | ✔ | `timeScale = 0` + mute while a full-screen ad is open. (Tạm dừng game + tắt tiếng.) |
+| Rewarded / Interstitial Load Mode | Preload | `Preload` or `OnDemand`. See [Loading strategy](#loading-strategy--avoid-wasted-loads-chiến-lược-tải--tránh-tải-thừa). (Tải sẵn hoặc tải khi cần.) |
+| Rewarded On Demand Wait | 5 s | OnDemand: how long a show waits for the load. (Thời gian chờ tải khi hiện.) |
+| Interstitial On Demand Wait | 0 s | Same for interstitials; 0 = never make the game wait. (0 = không bắt game chờ.) |
 | Max Retry Delay | 64 s | Max exponential backoff when loading fails (2, 4, 8 … s). (Thời gian chờ tối đa khi tải lại.) |
 | Privacy › Request Consent On Start | ✔ | AdMob UMP consent form. (Form đồng ý UMP của AdMob.) |
 | Privacy › Child Directed | ✘ | COPPA / Families. (Dành cho trẻ em.) |
@@ -695,14 +735,15 @@ You can also pick the provider from your server or Firebase Remote Config — se
 
 ## Using your own server (Dùng server riêng)
 
-If your game has its own backend, TNGameAds plugs into it in four ways. All of them are optional and work with any provider.
-(Nếu game có backend riêng, TNGameAds kết nối với nó theo 4 cách. Tất cả đều tuỳ chọn và dùng được với mọi provider.)
+If your game has its own backend, TNGameAds plugs into it in these ways. All of them are optional and work with any provider.
+(Nếu game có backend riêng, TNGameAds kết nối với nó theo các cách sau. Tất cả đều tuỳ chọn và dùng được với mọi provider.)
 
 | Need (Nhu cầu) | Use (Dùng) |
 |---|---|
 | Server decides if the reward is real (anti-cheat) (Server xác nhận phần thưởng — chống hack) | [Server-side verification](#1-server-side-reward-verification-ssv-xác-thực-phần-thưởng-phía-server) — `TNAds.SetUserId`, `customData` |
 | Reward amount / type set on the ad dashboard (Phần thưởng cấu hình trên dashboard) | [`AdResult.Reward`](#2-reward-from-the-sdk-phần-thưởng-từ-sdk) |
 | Change provider, ids, frequency from the server (Đổi provider, ID, tần suất từ server) | [Remote settings](#3-remote-settings-cấu-hình-từ-server) — `TNAds.ApplyRemoteSettings(json)` |
+| No backend: change settings from the Firebase console, A/B tests (Không có backend: đổi cấu hình trên Firebase console, A/B test) | [Firebase Remote Config](#5-firebase-remote-config) — parameters `tnads_*` |
 | Your own ads first, ad networks as backup (Quảng cáo riêng trước, mạng quảng cáo dự phòng) | [Fallback chain](#4-fallback-chain-chuỗi-provider-dự-phòng) — `fallbackProviders` |
 | Ad-Free saved on the server (Lưu Ad-Free trên server) | [`IAdFreeStorage` / `SetAdFree`](#ad-free--remove-ads-không-quảng-cáo) |
 | Revenue / events to your server (Gửi doanh thu / sự kiện về server) | [`OnAdRevenuePaid` / `OnAdEvent`](#events-analytics-and-revenue-sự-kiện-analytics-và-doanh-thu) |
@@ -797,8 +838,7 @@ IEnumerator Start()
         TNAds.ApplyRemoteSettings(req.downloadHandler.text);   // ads start right after (quảng cáo khởi động ngay sau đó)
 }
 
-// Firebase Remote Config works the same way (Firebase Remote Config cũng vậy):
-// TNAds.ApplyRemoteSettings(FirebaseRemoteConfig.DefaultInstance.GetValue("ads_config").StringValue);
+// Using Firebase Remote Config? It is built in — see section 5. (Dùng Firebase Remote Config? Đã có sẵn — xem mục 5.)
 ```
 
 | Field group (Nhóm trường) | Before init (Trước khởi tạo) | After init (Sau khởi tạo) |
@@ -847,6 +887,78 @@ How it behaves (Cách hoạt động):
 
 > ⚠️ Using **AdMob and LevelPlay together** in one app is possible, but LevelPlay can already mediate Google ads itself. If you do combine them, keep the Google Mobile Ads SDK versions compatible with LevelPlay's Google adapter.
 > (Dùng **AdMob và LevelPlay cùng lúc** được, nhưng LevelPlay đã có thể tự mediate quảng cáo Google. Nếu kết hợp, hãy giữ phiên bản Google Mobile Ads tương thích với adapter Google của LevelPlay.)
+
+### 5. Firebase Remote Config
+
+Control ads from the Firebase console, no backend of your own needed: frequency, formats, provider, ad unit ids, plus Firebase conditions and A/B tests.
+(Điều khiển quảng cáo từ Firebase console, không cần backend riêng: tần suất, loại quảng cáo, provider, ID quảng cáo, cùng với điều kiện và A/B test của Firebase.)
+
+**Setup (Cài đặt)**
+
+1. Install the Firebase Unity SDK package **FirebaseRemoteConfig** and add `google-services.json` / `GoogleService-Info.plist` ([Firebase setup](https://firebase.google.com/docs/unity/setup)). TNGameAds detects it and compiles its bridge (define `TNGAMEADS_FIREBASE_RC`); **SDK status** shows *Firebase Remote Config: installed*.
+   (Cài gói **FirebaseRemoteConfig** của Firebase Unity SDK và thêm file cấu hình Firebase. TNGameAds tự phát hiện và biên dịch cầu nối.)
+2. In the config tick **Firebase Remote Config › Enabled** and **Wait For Remote Settings** (recommended, so provider / id changes apply at startup).
+   (Trong cấu hình tick **Firebase Remote Config › Enabled** và **Wait For Remote Settings** — nên bật, để đổi provider / ID ngay khi mở app.)
+3. In **Firebase console › Remote Config**, add parameters named `tnads_` + the field name, then **Publish**. No code needed.
+   (Trên **Firebase console › Remote Config**, thêm tham số tên `tnads_` + tên trường rồi **Publish**. Không cần viết code.)
+
+| Parameter (Tham số) | Type | Example (Ví dụ) |
+|---|---|---|
+| `tnads_interstitial_cooldown` | Number | `45` |
+| `tnads_first_interstitial_delay` | Number | `60` |
+| `tnads_interstitial_every_nth_request` | Number | `2` |
+| `tnads_enable_banner` | Boolean | `false` |
+| `tnads_banner_position` | String | `top` |
+| `tnads_ad_free_grants_rewards_instantly` | Boolean | `true` |
+| `tnads_active_provider` | String | `levelplay` |
+| `tnads_fallback_providers` | String | `admob,levelplay` |
+| `tnads_config` | JSON | A whole JSON as in [Remote settings](#3-remote-settings-cấu-hình-từ-server), e.g. `providers` with every ad unit id. (Cả JSON như mục 3, ví dụ `providers` với mọi ID.) |
+
+Rules (Quy tắc):
+- **Every field** of `TNGameAdsConfig` works, in snake_case or camelCase (`tnads_interstitial_cooldown` = `tnads_interstitialCooldown`). (Mọi trường của cấu hình đều dùng được, viết snake_case hay camelCase.)
+- Values are converted to the field's type: numbers use `.` as decimal point, booleans `true/false/1/0`, enums by name (`top`) or number. Lists and objects (`providers`, `privacy`, `testDeviceIds`) take JSON; lists of text also take `a,b,c`. (Giá trị được đổi theo kiểu của trường; danh sách / object nhận JSON.)
+- Per-field parameters win over `tnads_config`. An invalid value is skipped with a warning; the others still apply. (Tham số từng trường được ưu tiên hơn `tnads_config`. Giá trị lỗi bị bỏ qua kèm cảnh báo.)
+- Only values published on Firebase are used. Delete a parameter in the console and the field goes back to the local config at the next launch. (Chỉ dùng giá trị publish trên Firebase. Xoá tham số thì lần mở sau trường đó quay về cấu hình local.)
+- `autoInitialize`, `waitForRemoteSettings`, `remoteSettingsTimeout` and `firebaseRemoteConfig` are read at startup only and cannot be changed remotely. (Các trường này chỉ đọc lúc khởi động, không đổi từ xa được.)
+
+**What happens at startup (Thứ tự khi mở app)**
+
+1. The values cached from the last launch are applied before ads start — this also works offline. (Áp dụng giá trị lưu từ lần trước, trước khi quảng cáo khởi động — kể cả khi không có mạng.)
+2. Firebase starts, fetches (at most every `minimumFetchIntervalSeconds`; always in the Editor and development builds), activates and applies. With **Wait For Remote Settings**, ads start right after this step; if Firebase fails they start at once with the cached / local values instead of waiting for the timeout. (Firebase fetch, activate rồi áp dụng. Bật Wait For Remote Settings thì quảng cáo khởi động ngay sau bước này; Firebase lỗi thì khởi động luôn bằng giá trị đã lưu / local.)
+3. While the game runs, changes you publish apply live (Firebase Unity SDK 11+): frequency, formats, banner at once; provider / ad unit ids at the next launch. (Khi game đang chạy, thay đổi publish được áp dụng ngay — SDK 11+; riêng provider / ID áp dụng ở lần mở sau.)
+
+**A/B tests (Thử nghiệm A/B):** the parameters are normal Remote Config parameters, so Firebase A/B Testing and conditions (country, app version, user property…) work as is — e.g. compare `tnads_interstitial_cooldown` 30 vs 60. Send [ad revenue to Firebase Analytics](#events-analytics-and-revenue-sự-kiện-analytics-và-doanh-thu) so the experiment can measure it.
+(Các tham số là tham số Remote Config bình thường nên dùng được A/B Testing và điều kiện của Firebase. Gửi doanh thu quảng cáo lên Firebase Analytics để A/B test đo được.)
+
+**Your game already uses Remote Config? (Game đã tự dùng Remote Config?)** With **Fetch On Start**, TNGameAds calls fetch + activate, which also activates your own parameters (same as `FetchAndActivateAsync`). To keep full control, turn **Fetch On Start** (and **Listen For Realtime Updates**) off and apply after your own activate:
+(Khi bật Fetch On Start, TNGameAds tự fetch + activate — cũng activate luôn tham số của game. Muốn tự quản lý thì tắt Fetch On Start, rồi gọi sau khi game tự activate:)
+
+```csharp
+using Firebase.RemoteConfig;
+using TNGameAds;
+
+await FirebaseRemoteConfig.DefaultInstance.FetchAndActivateAsync();
+TNFirebaseRemoteConfig.ApplyActivatedValues();   // ads start now if waiting (quảng cáo khởi động ngay nếu đang chờ)
+```
+
+| Option (`Firebase Remote Config ›`) | Default | Description (Mô tả) |
+|---|---|---|
+| Enabled | ✘ | Use Firebase Remote Config. (Dùng Firebase Remote Config.) |
+| Key Prefix | `tnads_` | Prefix of per-field parameters; empty = none. (Tiền tố tham số từng trường; để trống = không dùng.) |
+| Json Key | `tnads_config` | Parameter holding a whole JSON; empty = none. (Tham số chứa cả JSON; để trống = không dùng.) |
+| Fetch On Start | ✔ | Fetch + activate at startup. (Tự fetch + activate khi mở app.) |
+| Minimum Fetch Interval Seconds | 3600 | Firebase fetch cache. (Thời gian cache giữa 2 lần fetch.) |
+| No Fetch Interval In Debug Builds | ✔ | Always fetch in the Editor / development builds. (Luôn fetch mới trong Editor / bản development.) |
+| Listen For Realtime Updates | ✔ | Apply published changes live (SDK 11+). (Áp dụng thay đổi ngay khi publish.) |
+| Cache Last Values | ✔ | Apply the last values at the next launch, offline too. (Áp dụng giá trị lần trước ở lần mở sau.) |
+
+Other key/value services (Unity Remote Config, PlayFab Title Data, your own server…) use the same mapping without Firebase:
+(Dịch vụ key/giá trị khác dùng cùng cách đặt tên, không cần Firebase:)
+
+```csharp
+TNAds.ApplyRemoteValues(values /* IDictionary<string, string> */, keyPrefix: "tnads_", jsonKey: "tnads_config");
+TNAds.ProceedWithoutRemoteSettings();   // your source failed: start now instead of waiting (nguồn lỗi: khởi động luôn)
+```
 
 ---
 
@@ -961,8 +1073,11 @@ Run the package tests (Chạy test của package): add `"testables": ["com.tn.ga
 | `IsPrivacyOptionsRequired`, `ShowPrivacyOptions(Action<string>)` | AdMob UMP privacy form. |
 | `SetUserId(string)`, `UserId` | Player id for SSV / server callbacks. (ID người chơi cho SSV.) |
 | `ApplyRemoteSettings(string json)` | Settings from your server. (Cấu hình từ server.) |
+| `ApplyRemoteValues(IDictionary<string,string>, string keyPrefix, string jsonKey = null)` | Key/value parameters, e.g. `tnads_interstitial_cooldown`. (Tham số dạng key/giá trị.) |
+| `IsWaitingForRemoteSettings`, `ProceedWithoutRemoteSettings()` | Waiting for remote settings / start now with the local config. (Đang chờ cấu hình / khởi động luôn bằng cấu hình local.) |
 | `SetGamePauser(IGamePauser)` | Custom pause. (Tạm dừng tuỳ chỉnh.) |
 | `OpenDebugger()` | SDK debugger. |
+| `Load(AdFormat)`, `IsWaitingToShow` | Load now (OnDemand) / a show waits for its load. (Tải ngay / đang chờ tải để hiện.) |
 | `IsShowingFullscreenAd` | A full-screen ad is open. (Đang mở quảng cáo toàn màn hình.) |
 | Events: `OnInitialized`, `OnRewardedAvailabilityChanged`, `OnAdEvent`, `OnAdRevenuePaid`, `OnAdFreeChanged`, `OnFullscreenAdStateChanged` | See above. (Xem phần trên.) |
 
@@ -981,6 +1096,8 @@ Run the package tests (Chạy test của package): add `"testables": ["com.tn.ga
 | `ICustomNativeAdProvider` | Native ad data for your own UI, e.g. from your server. (Dữ liệu quảng cáo gốc, ví dụ từ server riêng.) |
 | `TNNativeAd.UrlPinger`, `TNNativeAd.UrlOpener` | Replace how tracking URLs are sent / click URLs opened. (Thay cách gửi tracking / mở link.) |
 | `CompositeAdsProvider` | Fallback chain over several providers. (Chuỗi provider dự phòng.) |
+| `TNFirebaseRemoteConfig` | Firebase bridge: `FetchAndApply(Action<bool>)`, `ApplyActivatedValues()`, `OnValuesApplied`, `ClearCache()`. (Cầu nối Firebase.) |
+| `RemoteValueMapper` | Key/value parameters → config JSON, for any remote config service. (Đổi tham số key/giá trị thành JSON cấu hình.) |
 | `AdsManager` | The core logic, usable without the static facade (e.g. in tests or DI). (Lõi logic, dùng được không qua lớp tĩnh.) |
 
 ---
@@ -1041,8 +1158,12 @@ The SDK is not installed or the adapter has not compiled yet. Open `Tools > TNGa
 (SDK chưa cài hoặc adapter chưa biên dịch. Mở Settings, xem SDK status, bấm Re-check SDKs.)
 
 **Compile errors after removing an SDK (Lỗi biên dịch sau khi gỡ SDK)**
-TNGameAds removes the define automatically. If errors remain, remove `TNGAMEADS_ADMOB` / `TNGAMEADS_LEVELPLAY` from `Project Settings > Player > Scripting Define Symbols`.
+TNGameAds removes the define automatically. If errors remain, remove `TNGAMEADS_ADMOB` / `TNGAMEADS_LEVELPLAY` / `TNGAMEADS_FIREBASE_RC` from `Project Settings > Player > Scripting Define Symbols`.
 (TNGameAds tự xoá define. Nếu vẫn lỗi, xoá define thủ công trong Player Settings.)
+
+**Firebase Remote Config values are not applied (Giá trị Firebase không được áp dụng)**
+Check that **SDK status** shows Firebase Remote Config installed, **Enabled** is ticked, the parameters start with `tnads_` and are **published**, and read the `[TNGameAds] Firebase Remote Config` / `Remote value` logs (unknown field, wrong type…). Changing provider / ids needs **Wait For Remote Settings**, otherwise it applies at the next launch.
+(Kiểm tra SDK status, đã tick Enabled, tham số bắt đầu bằng `tnads_` và đã **Publish**, rồi đọc log. Đổi provider / ID cần bật Wait For Remote Settings, nếu không sẽ áp dụng ở lần mở sau.)
 
 **Rewarded is never ready (Video thưởng không bao giờ sẵn sàng)**
 Check the ids for the current platform, Test Mode, internet, and the `[TNGameAds] LoadFailed` logs. New AdMob / LevelPlay ad units may need a few hours to fill.
@@ -1093,6 +1214,8 @@ com.tn.gameads/
 │       ├── Mock/                    Editor simulation (giả lập)
 │       ├── AdMob/                   TNGameAds.AdMob.asmdef      (define TNGAMEADS_ADMOB)
 │       └── LevelPlay/               TNGameAds.LevelPlay.asmdef  (define TNGAMEADS_LEVELPLAY)
+│   └── Integrations/
+│       └── Firebase/                TNGameAds.Firebase.asmdef   (define TNGAMEADS_FIREBASE_RC)
 ├── Editor/                          Project Settings page, inspector, SDK auto-detection
 ├── Tests/                           EditMode + PlayMode tests
 ├── Samples~/QuickStart/             QuickStartDemo
