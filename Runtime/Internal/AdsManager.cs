@@ -13,6 +13,9 @@ namespace TNGameAds
     public sealed class AdsManager : IAdsProviderListener, IDisposable
     {
         const string DefaultPlacement = "default";
+        // OnDemand loads stop after this many retries, so a placement nobody shows stops requesting.
+        // (Tải theo nhu cầu chỉ thử lại tối đa N lần, tránh tải mãi cho chỗ không ai xem.)
+        const int OnDemandMaxRetries = 3;
 
         readonly TNGameAdsConfig _config;
         readonly IAdsProvider _provider;
@@ -25,6 +28,15 @@ namespace TNGameAds
         readonly Dictionary<AdFormat, bool> _loading = new Dictionary<AdFormat, bool>();
         readonly Dictionary<AdFormat, int> _retryCount = new Dictionary<AdFormat, int>();
         readonly Dictionary<AdFormat, bool> _retryScheduled = new Dictionary<AdFormat, bool>();
+        readonly Dictionary<AdFormat, bool> _wanted = new Dictionary<AdFormat, bool>();
+        readonly Dictionary<AdFormat, int> _retryGeneration = new Dictionary<AdFormat, int>();
+
+        // A show waiting for an OnDemand load. (Lượt hiện đang chờ tải.)
+        AdFormat? _waitFormat;
+        string _waitPlacement;
+        string _waitCustomData;
+        Action<AdResult> _waitCallback;
+        int _waitToken;
 
         int _initAttempts;
         bool _showingFullscreen;
@@ -72,6 +84,8 @@ namespace TNGameAds
                 _loading[f] = false;
                 _retryCount[f] = 0;
                 _retryScheduled[f] = false;
+                _wanted[f] = false;
+                _retryGeneration[f] = 0;
             }
 
             _adFree.Changed += OnAdFreeChanged;
@@ -86,6 +100,8 @@ namespace TNGameAds
         public bool IsShowingFullscreenAd => _showingFullscreen;
         public bool IsBannerRequested => _bannerWanted;
         public bool IsNativeOverlayRequested => _nativeWanted;
+        /// <summary>A show is waiting for an OnDemand load. (Đang chờ tải để hiện.)</summary>
+        public bool IsWaitingToShow => _waitFormat.HasValue;
         public string UserId => _userId;
         public TNGameAdsConfig Config => _config;
 
@@ -201,10 +217,11 @@ namespace TNGameAds
         public void ShowInterstitial(string placement, Action<AdResult> onFinished) =>
             ShowFullscreen(AdFormat.Interstitial, placement, onFinished, null);
 
-        void ShowFullscreen(AdFormat format, string placement, Action<AdResult> onFinished, string customData)
+        void ShowFullscreen(AdFormat format, string placement, Action<AdResult> onFinished, string customData,
+            bool afterWait = false)
         {
             placement = string.IsNullOrEmpty(placement) ? DefaultPlacement : placement;
-            Emit(AdEventType.ShowRequested, format, placement);
+            if (!afterWait) Emit(AdEventType.ShowRequested, format, placement);
 
             if (!_config.IsFormatEnabled(format))
             {
@@ -234,9 +251,10 @@ namespace TNGameAds
                 return;
             }
 
-            if (_showingFullscreen)
+            if (_showingFullscreen || _waitFormat.HasValue)
             {
-                Reject(format, placement, AdShowStatus.Busy, "another ad is showing", onFinished);
+                Reject(format, placement, AdShowStatus.Busy,
+                    _showingFullscreen ? "another ad is showing" : "another ad is loading to show", onFinished);
                 return;
             }
 
@@ -249,8 +267,18 @@ namespace TNGameAds
 
             if (!SafeIsReady(format))
             {
-                RequestLoad(format);
-                Reject(format, placement, AdShowStatus.NotReady, "no ad loaded", onFinished);
+                var onDemand = _config.LoadModeOf(format) == AdLoadMode.OnDemand;
+                if (onDemand) Want(format);
+                else RequestLoad(format);
+
+                var wait = onDemand && !afterWait ? _config.OnDemandWaitOf(format) : 0f;
+                if (wait <= 0f || !_loading[format])
+                {
+                    Reject(format, placement, AdShowStatus.NotReady, "no ad loaded", onFinished);
+                    return;
+                }
+
+                BeginWait(format, placement, onFinished, customData, wait);
                 return;
             }
 
@@ -313,6 +341,8 @@ namespace TNGameAds
 
             var reward = status == AdShowStatus.Rewarded ? _currentReward : default;
             _currentReward = default;
+            // OnDemand: the ad was used, load again only when asked. (Đã dùng quảng cáo, chỉ tải lại khi được yêu cầu.)
+            if (_config.LoadModeOf(format) == AdLoadMode.OnDemand) _wanted[format] = false;
             Deliver(onFinished, new AdResult(format, placement, status, message, reward));
             RequestLoad(format);
             NotifyRewardedAvailability();
@@ -489,10 +519,86 @@ namespace TNGameAds
 
         // ------------------------------------------------------------------ loading
 
+        /// <summary>
+        /// Loads a rewarded / interstitial ad now, e.g. when the screen that may show it opens. Needed for OnDemand
+        /// formats; with Preload the ad is already loading. Safe before init.
+        /// (Tải quảng cáo ngay, ví dụ khi mở màn hình có thể hiện nó. Cần cho OnDemand; Preload thì đã tự tải.)
+        /// </summary>
+        public void Load(AdFormat format)
+        {
+            if (format != AdFormat.Rewarded && format != AdFormat.Interstitial)
+            {
+                TNAdsLog.Info($"Load({format}): banner / native load when shown. (Banner / native tải khi hiện.)");
+                return;
+            }
+
+            if (_config.LoadModeOf(format) == AdLoadMode.OnDemand) Want(format);
+            else RequestLoad(format);
+        }
+
+        // Explicit request for an OnDemand format: skip a pending back-off so the player does not wait for it.
+        // (Yêu cầu trực tiếp: bỏ qua thời gian chờ thử lại để người chơi không phải đợi.)
+        void Want(AdFormat format)
+        {
+            if (!_wanted[format]) _retryCount[format] = 0;
+            _wanted[format] = true;
+            if (_retryScheduled[format])
+            {
+                _retryGeneration[format]++; // the pending retry timer becomes a no-op (bỏ lượt thử lại đang chờ)
+                _retryScheduled[format] = false;
+            }
+
+            RequestLoad(format);
+        }
+
+        void BeginWait(AdFormat format, string placement, Action<AdResult> onFinished, string customData, float seconds)
+        {
+            _waitFormat = format;
+            _waitPlacement = placement;
+            _waitCallback = onFinished;
+            _waitCustomData = customData;
+            var token = ++_waitToken;
+            TNAdsLog.Info($"{format}[{placement}] not loaded — waiting up to {seconds:0.#}s. (Đang tải, chờ tối đa {seconds:0.#}s.)");
+            _scheduler.Delay(seconds, () =>
+            {
+                if (token == _waitToken && _waitFormat.HasValue) EndWait(AdShowStatus.NotReady, "load timeout");
+            });
+        }
+
+        void EndWait(AdShowStatus status, string reason)
+        {
+            if (!_waitFormat.HasValue) return;
+            var format = _waitFormat.Value;
+            var placement = _waitPlacement;
+            var callback = _waitCallback;
+            ClearWait();
+            Reject(format, placement, status, reason, callback);
+        }
+
+        void ResumeWait()
+        {
+            var format = _waitFormat.Value;
+            var placement = _waitPlacement;
+            var callback = _waitCallback;
+            var customData = _waitCustomData;
+            ClearWait();
+            ShowFullscreen(format, placement, callback, customData, true);
+        }
+
+        void ClearWait()
+        {
+            _waitFormat = null;
+            _waitPlacement = null;
+            _waitCallback = null;
+            _waitCustomData = null;
+            _waitToken++;
+        }
+
         void RequestLoad(AdFormat format)
         {
             if (_disposed || State != AdsInitState.Initialized || format == AdFormat.Banner || format == AdFormat.Native) return;
             if (!_config.IsFormatEnabled(format)) return;
+            if (_config.LoadModeOf(format) == AdLoadMode.OnDemand && !_wanted[format]) return;
             if (format == AdFormat.Interstitial && _adFree.IsAdFree) return;
             if (_config.adFreeGrantsRewardsInstantly && _adFree.IsAdFree && format == AdFormat.Rewarded) return;
             if (_loading[format] || _retryScheduled[format] || SafeIsReady(format)) return;
@@ -515,9 +621,11 @@ namespace TNGameAds
             if (_retryScheduled[format]) return;
             var attempt = ++_retryCount[format];
             var delay = RetryDelay(attempt);
+            var generation = ++_retryGeneration[format];
             _retryScheduled[format] = true;
             _scheduler.Delay(delay, () =>
             {
+                if (generation != _retryGeneration[format]) return;
                 _retryScheduled[format] = false;
                 if (format == AdFormat.Banner) ApplyBanner();
                 else if (format == AdFormat.Native) ApplyNativeOverlay();
@@ -571,6 +679,7 @@ namespace TNGameAds
             }
 
             if (format == AdFormat.Rewarded) NotifyRewardedAvailability();
+            if (_waitFormat == format) ResumeWait();
         }
 
         void ApplyBannerHidden()
@@ -628,6 +737,20 @@ namespace TNGameAds
                 _bannerCreated = false;
                 if (_bannerWanted) ScheduleRetry(format);
                 return;
+            }
+
+            if (_waitFormat == format) EndWait(AdShowStatus.NotReady, error);
+
+            if (_config.LoadModeOf(format) == AdLoadMode.OnDemand)
+            {
+                if (!_wanted[format]) return;
+                if (_retryCount[format] >= OnDemandMaxRetries)
+                {
+                    TNAdsLog.Info($"{format}: no ad after {OnDemandMaxRetries} retries — stopped until the next Load / Show. " +
+                                  "(Dừng tải cho tới lần Load / Show sau.)");
+                    _wanted[format] = false;
+                    return;
+                }
             }
 
             ScheduleRetry(format);
@@ -778,6 +901,7 @@ namespace TNGameAds
             if (_disposed) return;
             _disposed = true;
             _adFree.Changed -= OnAdFreeChanged;
+            EndWait(AdShowStatus.NotInitialized, "disposed");
             if (_showingFullscreen && _config.pauseGameDuringAds) _pauser.Resume();
             try
             {

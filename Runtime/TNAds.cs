@@ -34,7 +34,8 @@ namespace TNGameAds
         static string _pendingBannerPlacement;
         static string _userId;
         static bool _waitingForRemote;
-        static string _pendingRemoteJson;
+        static readonly List<string> _pendingRemoteJsons = new List<string>();
+        static readonly List<AdFormat> _pendingLoads = new List<AdFormat>();
         static bool _pendingNative;
         static NativeOverlayOptions _pendingNativeOptions;
         static string _pendingNativePlacement;
@@ -87,7 +88,8 @@ namespace TNGameAds
             _pendingBannerPlacement = null;
             _userId = null;
             _waitingForRemote = false;
-            _pendingRemoteJson = null;
+            _pendingRemoteJsons.Clear();
+            _pendingLoads.Clear();
             _pendingNative = false;
             _pendingNativeOptions = null;
             _pendingNativePlacement = null;
@@ -162,14 +164,15 @@ namespace TNGameAds
 
             // Work on a runtime copy so remote settings never modify the asset. (Dùng bản sao để không sửa file asset.)
             config = config.CreateRuntimeCopy();
-            if (_pendingRemoteJson != null)
+            foreach (var json in _pendingRemoteJsons)
             {
-                if (config.TryApplyJson(_pendingRemoteJson, out var jsonError))
+                if (config.TryApplyJson(json, out var jsonError))
                     TNAdsLog.Info("Remote settings applied.");
                 else
                     TNAdsLog.Warn($"Remote settings ignored: {jsonError}");
-                _pendingRemoteJson = null;
             }
+
+            _pendingRemoteJsons.Clear();
 
             _config = config;
             TNAdsLog.Verbose = config.verboseLogging;
@@ -195,6 +198,8 @@ namespace TNGameAds
             _manager.RewardedAvailabilityChanged += ready => OnRewardedAvailabilityChanged?.Invoke(ready);
             _manager.FullscreenAdStateChanged += open => OnFullscreenAdStateChanged?.Invoke(open);
             if (_userId != null) _manager.SetUserId(_userId);
+            foreach (var format in _pendingLoads) _manager.Load(format);
+            _pendingLoads.Clear();
 
             if (_pendingBanner) _manager.ShowBanner(_pendingBannerPosition, _pendingBannerPlacement);
             _pendingBanner = false;
@@ -250,30 +255,109 @@ namespace TNGameAds
                 return false;
             }
 
+            return ApplyRemoteJsons(new List<string> { json });
+        }
+
+        /// <summary>
+        /// Applies flat key/value parameters, e.g. from Firebase Remote Config: <c>tnads_interstitial_cooldown = "45"</c>.
+        /// <paramref name="jsonKey"/> (optional) holds a whole JSON like <see cref="ApplyRemoteSettings(string)"/>;
+        /// per-field keys win over it. Keys without the prefix are ignored. With nothing to apply, a pending
+        /// waitForRemoteSettings start goes on with the local config. See <see cref="RemoteValueMapper"/>.
+        /// (Áp dụng tham số dạng key/giá trị, ví dụ từ Firebase Remote Config. jsonKey chứa cả JSON; tham số từng trường
+        /// được ưu tiên. Không có gì để áp dụng thì quảng cáo khởi động luôn bằng cấu hình local.)
+        /// </summary>
+        /// <returns>False if a value or the JSON is invalid; the valid ones still apply. (False nếu có giá trị lỗi; giá trị đúng vẫn được áp dụng.)</returns>
+        public static bool ApplyRemoteValues(IDictionary<string, string> values, string keyPrefix, string jsonKey = null)
+        {
+            var jsons = new List<string>();
+            var ok = true;
+            IEnumerable<KeyValuePair<string, string>> fields = values ?? new Dictionary<string, string>();
+
+            if (!string.IsNullOrEmpty(jsonKey) && values != null && values.TryGetValue(jsonKey, out var whole) &&
+                !string.IsNullOrWhiteSpace(whole))
+            {
+                jsons.Add(whole);
+                fields = fields.Where(p => !string.Equals(p.Key, jsonKey, StringComparison.OrdinalIgnoreCase));
+            }
+
+            var warnings = new List<string>();
+            var mapped = keyPrefix == null ? null : RemoteValueMapper.ToJson(fields, keyPrefix, warnings);
+            foreach (var w in warnings) TNAdsLog.Warn("Remote value " + w);
+            ok &= warnings.Count == 0;
+            if (mapped != null) jsons.Add(mapped);
+
+            if (jsons.Count == 0)
+            {
+                ProceedWithoutRemoteSettings();
+                return ok;
+            }
+
+            ok &= ApplyRemoteJsons(jsons);
+            // A key/value source sends everything it has at once: nothing more will come. (Nguồn key/giá trị gửi một lần là đủ.)
+            ProceedWithoutRemoteSettings();
+            return ok;
+        }
+
+        /// <summary>
+        /// True while auto-initialize waits for remote settings (waitForRemoteSettings).
+        /// (Đang chờ cấu hình từ server.)
+        /// </summary>
+        public static bool IsWaitingForRemoteSettings => _waitingForRemote;
+
+        /// <summary>
+        /// Your remote source failed: start now with the local config (and any settings already applied) instead of
+        /// waiting for the timeout. Does nothing when not waiting.
+        /// (Nguồn cấu hình lỗi: khởi động ngay bằng cấu hình local, không chờ hết timeout.)
+        /// </summary>
+        public static void ProceedWithoutRemoteSettings()
+        {
+            if (!_waitingForRemote) return;
+            TNAdsLog.Info("No remote settings — starting with the local config.");
+            Initialize(TNGameAdsConfig.Load());
+        }
+
+        static bool ApplyRemoteJsons(List<string> jsons)
+        {
+            var ok = true;
             if (_manager == null)
             {
                 // Validate on a throwaway copy, apply for real at Initialize. (Kiểm tra trước, áp dụng khi khởi tạo.)
                 var probe = TNGameAdsConfig.CreateDefault();
-                var ok = probe.TryApplyJson(json, out var error);
-                if (Application.isPlaying) UnityEngine.Object.Destroy(probe);
-                else UnityEngine.Object.DestroyImmediate(probe);
-                if (!ok)
+                var added = false;
+                foreach (var json in jsons)
                 {
-                    TNAdsLog.Warn($"ApplyRemoteSettings: invalid json ({error}).");
-                    return false;
+                    if (probe.TryApplyJson(json, out var error))
+                    {
+                        _pendingRemoteJsons.Add(json);
+                        added = true;
+                    }
+                    else
+                    {
+                        TNAdsLog.Warn($"ApplyRemoteSettings: invalid json ({error}).");
+                        ok = false;
+                    }
                 }
 
-                _pendingRemoteJson = json;
-                if (_waitingForRemote) Initialize(TNGameAdsConfig.Load());
-                return true;
+                if (Application.isPlaying) UnityEngine.Object.Destroy(probe);
+                else UnityEngine.Object.DestroyImmediate(probe);
+
+                if (_waitingForRemote && added) Initialize(TNGameAdsConfig.Load());
+                return ok;
             }
 
             var before = ProviderSignature(_config);
-            if (!_config.TryApplyJson(json, out var applyError))
+            var applied = false;
+            foreach (var json in jsons)
             {
-                TNAdsLog.Warn($"ApplyRemoteSettings: invalid json ({applyError}).");
-                return false;
+                if (_config.TryApplyJson(json, out var applyError)) applied = true;
+                else
+                {
+                    TNAdsLog.Warn($"ApplyRemoteSettings: invalid json ({applyError}).");
+                    ok = false;
+                }
             }
+
+            if (!applied) return false;
 
             if (ProviderSignature(_config) != before)
                 TNAdsLog.Warn("ApplyRemoteSettings: provider / ad unit id changes take effect on the next launch. " +
@@ -281,12 +365,33 @@ namespace TNGameAds
 
             _manager.RefreshSettings();
             TNAdsLog.Info("Remote settings applied.");
-            return true;
+            return ok;
         }
 
         static string ProviderSignature(TNGameAdsConfig c) =>
             c.activeProvider + "|" + string.Join(",", c.fallbackProviders ?? new List<string>()) + "|" +
             string.Join(",", (c.providers ?? new List<ProviderProfile>()).Select(JsonUtility.ToJson));
+
+        // ------------------------------------------------------------------ loading (tải quảng cáo)
+
+        /// <summary>
+        /// Loads a rewarded / interstitial ad now — call it when the screen that may show it opens (shop, level end...).
+        /// Needed for formats set to OnDemand in the config; with Preload it does nothing extra. Safe before init.
+        /// (Tải quảng cáo ngay — gọi khi mở màn hình có thể hiện nó. Cần cho loại đặt OnDemand; Preload thì không cần.)
+        /// </summary>
+        public static void Load(AdFormat format)
+        {
+            if (_manager == null)
+            {
+                if (!_pendingLoads.Contains(format)) _pendingLoads.Add(format);
+                return;
+            }
+
+            _manager.Load(format);
+        }
+
+        /// <summary>A show is waiting for an OnDemand load — keep your spinner on. (Đang chờ tải để hiện.)</summary>
+        public static bool IsWaitingToShow => _manager != null && _manager.IsWaitingToShow;
 
         // ------------------------------------------------------------------ rewarded (video thưởng)
 

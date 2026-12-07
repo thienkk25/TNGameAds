@@ -85,6 +85,49 @@ namespace TNGameAds
     }
 
     /// <summary>
+    /// Firebase Remote Config bridge (works only when the Firebase Remote Config SDK is installed).
+    /// (Cầu nối Firebase Remote Config — chỉ chạy khi đã cài Firebase Remote Config SDK.)
+    /// </summary>
+    [Serializable]
+    public sealed class FirebaseRemoteConfigOptions
+    {
+        [Tooltip("Read ads settings from Firebase Remote Config. Tick Wait For Remote Settings too, so provider / ad unit id " +
+                 "changes apply at startup. (Đọc cấu hình quảng cáo từ Firebase Remote Config. Nên tick thêm Wait For Remote " +
+                 "Settings để đổi provider / ID ngay khi mở app.)")]
+        public bool enabled;
+
+        [Tooltip("Parameters named <prefix><field> override one field each, e.g. tnads_interstitial_cooldown = 45 " +
+                 "(snake_case or camelCase). Empty = no per-field parameters. (Mỗi tham số <prefix><tên trường> ghi đè một " +
+                 "trường, ví dụ tnads_interstitial_cooldown = 45. Để trống = không dùng.)")]
+        public string keyPrefix = "tnads_";
+
+        [Tooltip("Optional parameter holding a whole JSON (same format as TNAds.ApplyRemoteSettings). Per-field " +
+                 "parameters win over it. Empty = not used. (Tham số chứa cả JSON cấu hình; tham số từng trường được ưu tiên hơn.)")]
+        public string jsonKey = "tnads_config";
+
+        [Tooltip("TNGameAds calls FetchAndActivate at startup. Turn OFF if your game already fetches Remote Config, " +
+                 "then call TNFirebaseRemoteConfig.ApplyActivatedValues() after your own activate. " +
+                 "(Tự fetch khi khởi động. TẮT nếu game đã tự fetch, rồi gọi TNFirebaseRemoteConfig.ApplyActivatedValues().)")]
+        public bool fetchOnStart = true;
+
+        [Tooltip("Minimum seconds between two fetches (Firebase cache). Firebase recommends 3600+ in production. " +
+                 "(Số giây tối thiểu giữa 2 lần fetch.)")]
+        [Min(0)] public int minimumFetchIntervalSeconds = 3600;
+
+        [Tooltip("Fetch every time in the Editor and development builds, so console changes show up at once. " +
+                 "(Trong Editor và bản development luôn fetch mới để thấy thay đổi ngay.)")]
+        public bool noFetchIntervalInDebugBuilds = true;
+
+        [Tooltip("Apply changes published in the console while the game runs (Firebase Unity SDK 11+). " +
+                 "(Áp dụng thay đổi ngay khi publish trên console — SDK 11+.)")]
+        public bool listenForRealtimeUpdates = true;
+
+        [Tooltip("Remember the last values and apply them at the next launch before ads start, even offline. " +
+                 "(Nhớ giá trị lần trước và áp dụng ở lần mở sau, kể cả khi không có mạng.)")]
+        public bool cacheLastValues = true;
+    }
+
+    /// <summary>
     /// The single settings asset of TNGameAds. Keep it at Assets/Resources/TNGameAdsConfig.asset
     /// (menu: Tools > TNGameAds > Settings) and the ads system starts by itself.
     /// (File cấu hình duy nhất. Đặt ở Resources/TNGameAdsConfig để tự khởi động.)
@@ -130,6 +173,9 @@ namespace TNGameAds
         [Tooltip("Seconds to wait for remote settings before starting with the local config. (Số giây chờ cấu hình từ server.)")]
         [Min(0)] public float remoteSettingsTimeout = 5f;
 
+        [Tooltip("Firebase Remote Config as the source of remote settings. (Lấy cấu hình từ Firebase Remote Config.)")]
+        public FirebaseRemoteConfigOptions firebaseRemoteConfig = new FirebaseRemoteConfigOptions();
+
         [Tooltip("Show the banner as soon as the SDK is ready. (Tự hiện banner khi SDK sẵn sàng.)")]
         public bool showBannerOnStart;
 
@@ -167,6 +213,22 @@ namespace TNGameAds
         public bool pauseGameDuringAds = true;
 
         [Header("Loading (Tải quảng cáo)")]
+        [Tooltip("Preload: loaded at start and after each show (instant). OnDemand: loaded only when you call " +
+                 "TNAds.Load(AdFormat.Rewarded) or show it, no wasted requests. (Preload: tải sẵn, hiện ngay. " +
+                 "OnDemand: chỉ tải khi gọi TNAds.Load hoặc khi hiện, không tải thừa.)")]
+        public AdLoadMode rewardedLoadMode = AdLoadMode.Preload;
+
+        [Tooltip("Same for interstitials. (Tương tự cho interstitial.)")]
+        public AdLoadMode interstitialLoadMode = AdLoadMode.Preload;
+
+        [Tooltip("OnDemand: when ShowRewarded finds no ad, load it and show it if it arrives within N seconds (show a " +
+                 "spinner meanwhile). 0 = answer NotReady at once. (OnDemand: chưa có quảng cáo thì tải và chờ tối đa N giây " +
+                 "rồi hiện. 0 = trả NotReady ngay.)")]
+        [Min(0)] public float rewardedOnDemandWait = 5f;
+
+        [Tooltip("Same for interstitials; 0 keeps your game flow from waiting. (Tương tự cho interstitial; 0 = không bắt game chờ.)")]
+        [Min(0)] public float interstitialOnDemandWait;
+
         [Tooltip("Max delay of the exponential retry after a failed load. (Thời gian chờ tối đa khi tải lại.)")]
         [Min(1)] public float maxRetryDelay = 64f;
 
@@ -213,6 +275,28 @@ namespace TNGameAds
                 case AdFormat.Banner: return enableBanner;
                 case AdFormat.Native: return enableNative;
                 default: return false;
+            }
+        }
+
+        /// <summary>Load mode of rewarded / interstitial. (Chế độ tải của từng loại.)</summary>
+        public AdLoadMode LoadModeOf(AdFormat format)
+        {
+            switch (format)
+            {
+                case AdFormat.Rewarded: return rewardedLoadMode;
+                case AdFormat.Interstitial: return interstitialLoadMode;
+                default: return AdLoadMode.OnDemand; // banner / native load when shown (tải khi hiện)
+            }
+        }
+
+        /// <summary>Seconds a show waits for an OnDemand load. (Số giây chờ tải khi hiện.)</summary>
+        public float OnDemandWaitOf(AdFormat format)
+        {
+            switch (format)
+            {
+                case AdFormat.Rewarded: return Mathf.Max(0f, rewardedOnDemandWait);
+                case AdFormat.Interstitial: return Mathf.Max(0f, interstitialOnDemandWait);
+                default: return 0f;
             }
         }
 
@@ -271,6 +355,7 @@ namespace TNGameAds
                 if (fallbackProviders == null) fallbackProviders = new List<string>();
                 if (testDeviceIds == null) testDeviceIds = new List<string>();
                 if (privacy == null) privacy = new PrivacyOptions();
+                if (firebaseRemoteConfig == null) firebaseRemoteConfig = new FirebaseRemoteConfigOptions();
                 interstitialEveryNthRequest = Math.Max(1, interstitialEveryNthRequest);
                 return true;
             }

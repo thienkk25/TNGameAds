@@ -11,8 +11,19 @@ namespace TNGameAds
     public sealed class TNInterstitialTrigger : MonoBehaviour
     {
         public string placement = "interstitial";
+        [Tooltip("Load the ad when this object appears, so it is ready by the time Show is called (needed when " +
+                 "Interstitial Load Mode is OnDemand). (Tải quảng cáo khi object xuất hiện — cần khi đặt OnDemand.)")]
+        public bool loadOnEnable = true;
         [Tooltip("Continue your flow here (load next level...). (Tiếp tục luồng game ở đây.)")]
         public UnityEvent onClosed = new UnityEvent();
+
+        void OnEnable()
+        {
+            if (loadOnEnable) Load();
+        }
+
+        /// <summary>Loads the ad now, e.g. from a UnityEvent. (Tải quảng cáo ngay.)</summary>
+        public void Load() => TNAds.Load(AdFormat.Interstitial);
 
         public void Show() => TNAds.ShowInterstitial(placement, _ => onClosed.Invoke());
     }

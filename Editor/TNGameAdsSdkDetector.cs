@@ -10,7 +10,7 @@ namespace TNGameAds.Editor
 {
     /// <summary>
     /// Detects installed ad SDKs and toggles the scripting defines that compile each adapter:
-    /// TNGAMEADS_ADMOB, TNGAMEADS_LEVELPLAY. No manual setup needed.
+    /// TNGAMEADS_ADMOB, TNGAMEADS_LEVELPLAY, TNGAMEADS_FIREBASE_RC (+ _REALTIME). No manual setup needed.
     /// (Tự phát hiện SDK đã cài và bật/tắt define tương ứng cho adapter — không cần làm tay.)
     /// </summary>
     [InitializeOnLoad]
@@ -18,10 +18,13 @@ namespace TNGameAds.Editor
     {
         public const string AdMobDefine = "TNGAMEADS_ADMOB";
         public const string LevelPlayDefine = "TNGAMEADS_LEVELPLAY";
+        public const string FirebaseRemoteConfigDefine = "TNGAMEADS_FIREBASE_RC";
+        public const string FirebaseRealtimeDefine = "TNGAMEADS_FIREBASE_RC_REALTIME";
         const string AutoKey = "TNGameAds.AutoDefines";
 
         public struct SdkInfo
         {
+            /// <summary>Ads provider id, or null for an integration such as Firebase. (Null nếu không phải provider.)</summary>
             public string ProviderId;
             public string DisplayName;
             public string Define;
@@ -74,12 +77,66 @@ namespace TNGameAds.Editor
             }
         }
 
+        /// <summary>
+        /// Firebase Remote Config (optional, remote ads settings). Requires the exact API the bridge uses, so an
+        /// unsupported version is reported instead of breaking the build.
+        /// (Firebase Remote Config — tuỳ chọn. Chỉ bật khi đúng API cần dùng, phiên bản không hỗ trợ sẽ được báo thay vì lỗi build.)
+        /// </summary>
+        public static SdkInfo FirebaseRemoteConfig
+        {
+            get
+            {
+                var rc = FindType("Firebase.RemoteConfig.FirebaseRemoteConfig");
+                var supported = rc != null && FindType("Firebase.Extensions.TaskExtension") != null &&
+                                FindType("Firebase.FirebaseApp") != null && HasRemoteConfigApi(rc);
+                return new SdkInfo
+                {
+                    ProviderId = null,
+                    DisplayName = "Firebase Remote Config",
+                    Define = FirebaseRemoteConfigDefine,
+                    Installed = supported,
+                    Note = rc != null && !supported
+                        ? "Firebase found but this version is not supported — please upgrade the Firebase Unity SDK. " +
+                          "(Phiên bản Firebase không hỗ trợ, hãy nâng cấp.)"
+                        : "Optional, for remote ads settings (Tuỳ chọn, cấu hình từ xa). Install: " +
+                          "https://firebase.google.com/docs/unity/setup (FirebaseRemoteConfig)"
+                };
+            }
+        }
+
+        /// <summary>Firebase Unity SDK 11+ real-time updates are available. (Có cập nhật tức thì — SDK 11+.)</summary>
+        public static bool FirebaseRealtimeAvailable
+        {
+            get
+            {
+                var rc = FindType("Firebase.RemoteConfig.FirebaseRemoteConfig");
+                var args = FindType("Firebase.RemoteConfig.ConfigUpdateEventArgs");
+                var error = FindType("Firebase.RemoteConfig.RemoteConfigError");
+                return rc != null && args != null && error != null && error.IsEnum && Enum.IsDefined(error, "None") &&
+                       rc.GetEvent("OnConfigUpdateListener") != null &&
+                       args.GetProperty("UpdatedKeys") != null && args.GetProperty("Error") != null;
+            }
+        }
+
+        static bool HasRemoteConfigApi(Type rc)
+        {
+            var valueType = FindType("Firebase.RemoteConfig.ConfigValue");
+            return rc.GetProperty("DefaultInstance") != null &&
+                   rc.GetProperty("Keys") != null &&
+                   rc.GetMethod("FetchAsync", new[] { typeof(TimeSpan) }) != null &&
+                   rc.GetMethod("ActivateAsync", Type.EmptyTypes) != null &&
+                   rc.GetMethod("GetValue", new[] { typeof(string) }) != null &&
+                   valueType != null && valueType.GetProperty("Source") != null && valueType.GetProperty("StringValue") != null &&
+                   FindType("Firebase.RemoteConfig.ValueSource") != null;
+        }
+
         public static IEnumerable<SdkInfo> All
         {
             get
             {
                 yield return AdMob;
                 yield return LevelPlay;
+                yield return FirebaseRemoteConfig;
             }
         }
 
@@ -114,6 +171,7 @@ namespace TNGameAds.Editor
         {
             var changed = false;
             foreach (var sdk in All) changed |= SetDefine(sdk.Define, sdk.Installed);
+            changed |= SetDefine(FirebaseRealtimeDefine, FirebaseRemoteConfig.Installed && FirebaseRealtimeAvailable);
             if (log || changed)
             {
                 var status = string.Join(", ", All.Select(s => $"{s.DisplayName}: {(s.Installed ? "OK" : "not installed")}"));
@@ -168,6 +226,16 @@ namespace TNGameAds.Editor
             {
                 Debug.LogWarning("[TNGameAds] LevelPlay 9.x SDK not found — removing " + LevelPlayDefine);
                 EditorApplication.delayCall += () => SetDefine(LevelPlayDefine, false);
+            }
+            else if (assemblyPath.EndsWith("TNGameAds.Firebase.dll", StringComparison.OrdinalIgnoreCase) &&
+                     messages.Any(m => m.message.Contains("Firebase") || m.message.Contains("ConfigUpdate")))
+            {
+                Debug.LogWarning("[TNGameAds] Firebase Remote Config SDK not found — removing " + FirebaseRemoteConfigDefine);
+                EditorApplication.delayCall += () =>
+                {
+                    SetDefine(FirebaseRemoteConfigDefine, false);
+                    SetDefine(FirebaseRealtimeDefine, false);
+                };
             }
         }
     }
