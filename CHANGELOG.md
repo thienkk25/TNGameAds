@@ -3,7 +3,7 @@
 All notable changes to this package are documented here. Format: [Keep a Changelog](https://keepachangelog.com), versioning: [SemVer](https://semver.org).
 (Mọi thay đổi đáng chú ý của package được ghi tại đây.)
 
-## [Unreleased]
+## [1.2.0] - 2026-12-07
 
 ### Added (Thêm mới)
 - Firebase Remote Config bridge `TNFirebaseRemoteConfig` (optional assembly `TNGameAds.Firebase`, define `TNGAMEADS_FIREBASE_RC`, compiled only when the Firebase Remote Config SDK is detected): parameters `tnads_<field>` + whole-JSON `tnads_config`, fetch + activate at startup, offline cache of the last values, real-time updates (Firebase Unity SDK 11+, define `TNGAMEADS_FIREBASE_RC_REALTIME`). (Cầu nối Firebase Remote Config.)

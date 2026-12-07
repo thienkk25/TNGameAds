@@ -132,7 +132,7 @@ You only need the SDK of the provider you use. (Chỉ cần cài SDK của provi
 https://github.com/thienkk25/TNGameAds.git
 ```
 
-Pin a version with a tag (Cố định phiên bản bằng tag): `https://github.com/thienkk25/TNGameAds.git#v1.0.0`
+Pin a version with a tag (Cố định phiên bản bằng tag): `https://github.com/thienkk25/TNGameAds.git#v1.2.0`
 
 **Option B — `Packages/manifest.json`:**
 
