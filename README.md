@@ -1,6 +1,7 @@
 # TNGameAds
 
 [![CI](https://github.com/thienkk25/TNGameAds/actions/workflows/ci.yml/badge.svg)](https://github.com/thienkk25/TNGameAds/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/thienkk25/TNGameAds)](https://github.com/thienkk25/TNGameAds/releases)
 
 **One ads API for every Unity game. (Một API quảng cáo cho mọi game Unity.)**
 
