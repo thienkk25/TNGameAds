@@ -146,6 +146,100 @@ namespace TNGameAds.Tests
             }
         }
 
+        // ---- the game's own parameter names (tên tham số riêng của game)
+
+        static readonly RemoteKeyMapping[] GameKeys =
+        {
+            new RemoteKeyMapping("inter_capping_time", "interstitialCooldown"),
+            new RemoteKeyMapping("show_banner", "enable_banner"),
+            new RemoteKeyMapping("ads_network", "activeProvider"),
+            new RemoteKeyMapping("admob_rewarded_android", "admob.android.rewarded"),
+            new RemoteKeyMapping("admob_inter_ios", "admob.ios.interstitial"),
+            new RemoteKeyMapping("levelplay_key", "levelplay.current.appKey"),
+        };
+
+        void ApplyPatch(RemoteSettingsPatch patch)
+        {
+            Assert.IsFalse(patch.IsEmpty);
+            Assert.IsTrue(patch.TryApply(_config, out var error), error);
+        }
+
+        [Test]
+        public void Mappings_GameKeys_SetFieldsAndAdUnitIds()
+        {
+            var warnings = new List<string>();
+            var patch = RemoteValueMapper.Map(new Dictionary<string, string>
+            {
+                { "inter_capping_time", "45" },
+                { "SHOW_BANNER", "false" },
+                { "ads_network", "levelplay" },
+                { "admob_rewarded_android", " ca-app-pub-1/111 " },
+                { "admob_inter_ios", "ca-app-pub-1/222" },
+                { "levelplay_key", "abc123" },
+                { "game_difficulty", "hard" },
+            }, null, GameKeys, warnings);
+
+            Assert.IsEmpty(warnings, string.Join("\n", warnings));
+            ApplyPatch(patch);
+            Assert.AreEqual(45f, _config.interstitialCooldown);
+            Assert.IsFalse(_config.enableBanner);
+            Assert.AreEqual("levelplay", _config.activeProvider);
+            Assert.AreEqual("ca-app-pub-1/111", _config.FindProfile("admob").android.rewarded);
+            Assert.AreEqual("ca-app-pub-1/222", _config.FindProfile("admob").ios.interstitial);
+            Assert.AreEqual("abc123", _config.FindProfile("levelplay").Current.appKey);
+        }
+
+        [Test]
+        public void Mappings_AdUnitIds_KeepTheOtherIds()
+        {
+            _config.GetProfile("admob").android.banner = "keep-me";
+            ApplyPatch(RemoteValueMapper.Map(new Dictionary<string, string> { { "admob_rewarded_android", "new" } },
+                null, GameKeys));
+            Assert.AreEqual("new", _config.FindProfile("admob").android.rewarded);
+            Assert.AreEqual("keep-me", _config.FindProfile("admob").android.banner);
+        }
+
+        [Test]
+        public void Mappings_WinOverPrefix_AndPrefixStillWorks()
+        {
+            var patch = RemoteValueMapper.Map(new Dictionary<string, string>
+            {
+                { "inter_capping_time", "45" },
+                { "tnads_first_interstitial_delay", "9" },
+            }, Prefix, GameKeys);
+            ApplyPatch(patch);
+            Assert.AreEqual(45f, _config.interstitialCooldown);
+            Assert.AreEqual(9f, _config.firstInterstitialDelay);
+        }
+
+        [Test]
+        public void Mappings_InvalidTargets_AreSkippedWithWarnings()
+        {
+            var warnings = new List<string>();
+            var patch = RemoteValueMapper.Map(new Dictionary<string, string>
+            {
+                { "a", "1" }, { "b", "x" }, { "c", "x" }, { "d", "x" }, { "e", "true" },
+            }, null, new[]
+            {
+                new RemoteKeyMapping("a", "noSuchField"),
+                new RemoteKeyMapping("b", "admob.mac.rewarded"),
+                new RemoteKeyMapping("c", "admob.android.video"),
+                new RemoteKeyMapping("d", "admob.rewarded"),
+                new RemoteKeyMapping("e", "waitForRemoteSettings"),
+            }, warnings);
+
+            Assert.AreEqual(5, warnings.Count, string.Join("\n", warnings));
+            Assert.IsTrue(patch.IsEmpty);
+        }
+
+        [Test]
+        public void RemotableFields_ExcludeStartupOnlyFields()
+        {
+            CollectionAssert.Contains(RemoteValueMapper.RemotableFields, "interstitialCooldown");
+            CollectionAssert.DoesNotContain(RemoteValueMapper.RemotableFields, "waitForRemoteSettings");
+            CollectionAssert.DoesNotContain(RemoteValueMapper.RemotableFields, "firebaseRemoteConfig");
+        }
+
         [Test]
         public void ResolveField_ReturnsConfigFieldName()
         {

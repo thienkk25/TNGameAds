@@ -34,7 +34,7 @@ namespace TNGameAds
         static string _pendingBannerPlacement;
         static string _userId;
         static bool _waitingForRemote;
-        static readonly List<string> _pendingRemoteJsons = new List<string>();
+        static readonly List<RemoteSettingsPatch> _pendingRemotePatches = new List<RemoteSettingsPatch>();
         static readonly List<AdFormat> _pendingLoads = new List<AdFormat>();
         static bool _pendingNative;
         static NativeOverlayOptions _pendingNativeOptions;
@@ -88,7 +88,7 @@ namespace TNGameAds
             _pendingBannerPlacement = null;
             _userId = null;
             _waitingForRemote = false;
-            _pendingRemoteJsons.Clear();
+            _pendingRemotePatches.Clear();
             _pendingLoads.Clear();
             _pendingNative = false;
             _pendingNativeOptions = null;
@@ -164,15 +164,15 @@ namespace TNGameAds
 
             // Work on a runtime copy so remote settings never modify the asset. (Dùng bản sao để không sửa file asset.)
             config = config.CreateRuntimeCopy();
-            foreach (var json in _pendingRemoteJsons)
+            foreach (var patch in _pendingRemotePatches)
             {
-                if (config.TryApplyJson(json, out var jsonError))
+                if (patch.TryApply(config, out var jsonError))
                     TNAdsLog.Info("Remote settings applied.");
                 else
                     TNAdsLog.Warn($"Remote settings ignored: {jsonError}");
             }
 
-            _pendingRemoteJsons.Clear();
+            _pendingRemotePatches.Clear();
 
             _config = config;
             TNAdsLog.Verbose = config.verboseLogging;
@@ -255,7 +255,7 @@ namespace TNGameAds
                 return false;
             }
 
-            return ApplyRemoteJsons(new List<string> { json });
+            return ApplyRemotePatches(new List<RemoteSettingsPatch> { new RemoteSettingsPatch { Json = json } });
         }
 
         /// <summary>
@@ -267,32 +267,37 @@ namespace TNGameAds
         /// được ưu tiên. Không có gì để áp dụng thì quảng cáo khởi động luôn bằng cấu hình local.)
         /// </summary>
         /// <returns>False if a value or the JSON is invalid; the valid ones still apply. (False nếu có giá trị lỗi; giá trị đúng vẫn được áp dụng.)</returns>
-        public static bool ApplyRemoteValues(IDictionary<string, string> values, string keyPrefix, string jsonKey = null)
+        public static bool ApplyRemoteValues(IDictionary<string, string> values, string keyPrefix, string jsonKey = null) =>
+            ApplyRemoteValues(values, (IEnumerable<RemoteKeyMapping>)null, keyPrefix, jsonKey);
+
+        /// <summary>
+        /// Same, with YOUR parameter names: each mapping sets a config field or an ad unit id, e.g.
+        /// <c>new RemoteKeyMapping("inter_capping_time", "interstitialCooldown")</c>,
+        /// <c>new RemoteKeyMapping("admob_rewarded_android", "admob.android.rewarded")</c>.
+        /// Order: <paramref name="jsonKey"/> JSON, then fields, then ad unit ids. <paramref name="keyPrefix"/> null = mapped keys only.
+        /// (Dùng tên tham số của game: mỗi ánh xạ đặt một trường cấu hình hoặc một ID quảng cáo.)
+        /// </summary>
+        public static bool ApplyRemoteValues(IDictionary<string, string> values, IEnumerable<RemoteKeyMapping> mappings,
+            string keyPrefix = null, string jsonKey = null)
         {
-            var jsons = new List<string>();
+            var patches = new List<RemoteSettingsPatch>();
             var ok = true;
             IEnumerable<KeyValuePair<string, string>> fields = values ?? new Dictionary<string, string>();
 
             if (!string.IsNullOrEmpty(jsonKey) && values != null && values.TryGetValue(jsonKey, out var whole) &&
                 !string.IsNullOrWhiteSpace(whole))
             {
-                jsons.Add(whole);
+                patches.Add(new RemoteSettingsPatch { Json = whole });
                 fields = fields.Where(p => !string.Equals(p.Key, jsonKey, StringComparison.OrdinalIgnoreCase));
             }
 
             var warnings = new List<string>();
-            var mapped = keyPrefix == null ? null : RemoteValueMapper.ToJson(fields, keyPrefix, warnings);
+            var mapped = RemoteValueMapper.Map(fields, keyPrefix, mappings, warnings);
             foreach (var w in warnings) TNAdsLog.Warn("Remote value " + w);
             ok &= warnings.Count == 0;
-            if (mapped != null) jsons.Add(mapped);
+            if (!mapped.IsEmpty) patches.Add(mapped);
 
-            if (jsons.Count == 0)
-            {
-                ProceedWithoutRemoteSettings();
-                return ok;
-            }
-
-            ok &= ApplyRemoteJsons(jsons);
+            if (patches.Count > 0) ok &= ApplyRemotePatches(patches);
             // A key/value source sends everything it has at once: nothing more will come. (Nguồn key/giá trị gửi một lần là đủ.)
             ProceedWithoutRemoteSettings();
             return ok;
@@ -316,7 +321,7 @@ namespace TNGameAds
             Initialize(TNGameAdsConfig.Load());
         }
 
-        static bool ApplyRemoteJsons(List<string> jsons)
+        static bool ApplyRemotePatches(List<RemoteSettingsPatch> patches)
         {
             var ok = true;
             if (_manager == null)
@@ -324,11 +329,11 @@ namespace TNGameAds
                 // Validate on a throwaway copy, apply for real at Initialize. (Kiểm tra trước, áp dụng khi khởi tạo.)
                 var probe = TNGameAdsConfig.CreateDefault();
                 var added = false;
-                foreach (var json in jsons)
+                foreach (var patch in patches)
                 {
-                    if (probe.TryApplyJson(json, out var error))
+                    if (patch.TryApply(probe, out var error))
                     {
-                        _pendingRemoteJsons.Add(json);
+                        _pendingRemotePatches.Add(patch);
                         added = true;
                     }
                     else
@@ -347,9 +352,9 @@ namespace TNGameAds
 
             var before = ProviderSignature(_config);
             var applied = false;
-            foreach (var json in jsons)
+            foreach (var patch in patches)
             {
-                if (_config.TryApplyJson(json, out var applyError)) applied = true;
+                if (patch.TryApply(_config, out var applyError)) applied = true;
                 else
                 {
                     TNAdsLog.Warn($"ApplyRemoteSettings: invalid json ({applyError}).");

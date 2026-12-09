@@ -48,6 +48,13 @@ namespace TNGameAds.Tests
             Assert.AreEqual(11, TNAds.Config.interstitialCooldown);
             Assert.AreEqual(7, TNAds.Config.firstInterstitialDelay);
 
+            // The game's own parameter names (tên tham số riêng của game).
+            Assert.IsTrue(TNAds.ApplyRemoteValues(new System.Collections.Generic.Dictionary<string, string>
+            {
+                { "inter_capping_time", "21" },
+            }, new[] { new RemoteKeyMapping("inter_capping_time", "interstitialCooldown") }));
+            Assert.AreEqual(21, TNAds.Config.interstitialCooldown);
+
             TNAds.SetUserId("player-1");
             Assert.AreEqual("player-1", TNAds.Manager.UserId);
 

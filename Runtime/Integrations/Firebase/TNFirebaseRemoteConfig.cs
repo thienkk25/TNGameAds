@@ -10,8 +10,9 @@ using UnityEngine;
 namespace TNGameAds
 {
     /// <summary>
-    /// Feeds Firebase Remote Config into TNGameAds. Turn it on in the config (Firebase Remote Config › Enabled), add
-    /// parameters such as <c>tnads_interstitial_cooldown</c> in the Firebase console, done. At startup it applies the
+    /// Feeds Firebase Remote Config into TNGameAds. Turn it on in the config (Firebase Remote Config › Enabled), then
+    /// either map your game's own parameter names (Key Mappings) or add parameters such as
+    /// <c>tnads_interstitial_cooldown</c> in the Firebase console. At startup it applies the
     /// values cached from the last launch, then fetches, activates and applies the new ones (with waitForRemoteSettings
     /// ads wait for them). Published changes apply live when listenForRealtimeUpdates is on.
     /// (Đưa Firebase Remote Config vào TNGameAds: bật trong cấu hình, thêm tham số như tnads_interstitial_cooldown trên
@@ -83,7 +84,7 @@ namespace TNGameAds
             var cached = LoadCache();
             if (cached.Count == 0) return;
             TNAdsLog.Info($"Firebase Remote Config: applying {cached.Count} value(s) cached from the last launch.");
-            TNAds.ApplyRemoteValues(cached, PrefixOrNull(options), options.jsonKey);
+            TNAds.ApplyRemoteValues(cached, options.keyMappings, PrefixOrNull(options), options.jsonKey);
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -181,7 +182,7 @@ namespace TNGameAds
 
             if (options.cacheLastValues) SaveCache(values);
             TNAdsLog.Info($"Firebase Remote Config: {values.Count} ads parameter(s) found.");
-            var ok = TNAds.ApplyRemoteValues(values, PrefixOrNull(options), options.jsonKey);
+            var ok = TNAds.ApplyRemoteValues(values, options.keyMappings, PrefixOrNull(options), options.jsonKey);
             SafeInvoke(values.Count);
             return ok;
         }
@@ -270,6 +271,16 @@ namespace TNGameAds
         static bool IsAdsKey(string key, FirebaseRemoteConfigOptions options)
         {
             if (string.IsNullOrEmpty(key)) return false;
+            if (options.keyMappings != null)
+            {
+                foreach (var m in options.keyMappings)
+                {
+                    if (m != null && !string.IsNullOrWhiteSpace(m.remoteKey) &&
+                        string.Equals(key, m.remoteKey.Trim(), StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+
             if (!string.IsNullOrEmpty(options.jsonKey) && string.Equals(key, options.jsonKey, StringComparison.OrdinalIgnoreCase))
                 return true;
             return !string.IsNullOrEmpty(options.keyPrefix) &&
