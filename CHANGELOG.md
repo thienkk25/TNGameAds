@@ -3,7 +3,7 @@
 All notable changes to this package are documented here. Format: [Keep a Changelog](https://keepachangelog.com), versioning: [SemVer](https://semver.org).
 (Mọi thay đổi đáng chú ý của package được ghi tại đây.)
 
-## [Unreleased]
+## [1.3.0] - 2026-12-09
 
 ### Added (Thêm mới)
 - Firebase Remote Config with **your own parameter names**: config `firebaseRemoteConfig.keyMappings` (`RemoteKeyMapping` remote key → config field or ad unit id `provider.platform.slot`, platform `android` / `ios` / `current`), with a dropdown in the Inspector. The `tnads_` prefix stays optional. (Dùng tên tham số Remote Config của game thay vì bắt buộc `tnads_`.)
