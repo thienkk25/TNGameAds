@@ -899,8 +899,31 @@ Control ads from the Firebase console, no backend of your own needed: frequency,
    (Cài gói **FirebaseRemoteConfig** của Firebase Unity SDK và thêm file cấu hình Firebase. TNGameAds tự phát hiện và biên dịch cầu nối.)
 2. In the config tick **Firebase Remote Config › Enabled** and **Wait For Remote Settings** (recommended, so provider / id changes apply at startup).
    (Trong cấu hình tick **Firebase Remote Config › Enabled** và **Wait For Remote Settings** — nên bật, để đổi provider / ID ngay khi mở app.)
-3. In **Firebase console › Remote Config**, add parameters named `tnads_` + the field name, then **Publish**. No code needed.
-   (Trên **Firebase console › Remote Config**, thêm tham số tên `tnads_` + tên trường rồi **Publish**. Không cần viết code.)
+3. Tell TNGameAds which parameters to read — **your own names** (A) or the `tnads_` convention (B), or both. No code needed.
+   (Cho TNGameAds biết đọc tham số nào — **tên của game bạn** (A) hoặc quy ước `tnads_` (B), hoặc cả hai. Không cần viết code.)
+
+#### A. Your own parameter names (Dùng tên tham số của game)
+
+Your game already has its own Remote Config parameters? Keep them. In **Firebase Remote Config › Key Mappings** add one row per parameter: type its name, pick what it controls from the dropdown — a config field or an ad unit id.
+(Game đã có tham số Remote Config riêng? Giữ nguyên. Trong **Firebase Remote Config › Key Mappings**, mỗi tham số một dòng: gõ tên, chọn nó điều khiển gì trong danh sách — trường cấu hình hoặc ID quảng cáo.)
+
+| Your parameter (Tham số của game) | Target (Điều khiển) | Value in Firebase (Giá trị) |
+|---|---|---|
+| `inter_capping_time` | `interstitialCooldown` | `45` |
+| `show_banner` | `enableBanner` | `false` |
+| `ads_network` | `activeProvider` | `levelplay` |
+| `admob_rewarded_android` | `admob.android.rewarded` | `ca-app-pub-xxx/111` |
+| `admob_rewarded_ios` | `admob.ios.rewarded` | `ca-app-pub-xxx/444` |
+| `rewarded_id` (with a Firebase platform condition) | `admob.current.rewarded` | Android / iOS value per condition (giá trị theo điều kiện nền tảng) |
+
+- Ad unit id targets are `provider.platform.slot`: platform `android`, `ios` or `current` (the platform the game runs on); slot `appKey`, `rewarded`, `interstitial`, `banner`, `native`. Only that one id changes — the others stay. (ID quảng cáo có dạng `provider.nền tảng.loại`; chỉ ID đó đổi, các ID khác giữ nguyên.)
+- Parameters you don't map are never touched. Set **Key Prefix** and **Json Key** empty if you only want your own names. (Tham số không ánh xạ thì không bị đụng tới. Để trống Key Prefix và Json Key nếu chỉ muốn dùng tên của game.)
+- In code (Trong code): `TNAds.ApplyRemoteValues(values, new[] { new RemoteKeyMapping("inter_capping_time", "interstitialCooldown") })`.
+
+#### B. The `tnads_` convention (Quy ước `tnads_`)
+
+Name parameters `tnads_` + the field name (change it in **Key Prefix**) and they work without any mapping:
+(Đặt tên tham số `tnads_` + tên trường — đổi được trong **Key Prefix** — là chạy, không cần ánh xạ:)
 
 | Parameter (Tham số) | Type | Example (Ví dụ) |
 |---|---|---|
@@ -914,10 +937,10 @@ Control ads from the Firebase console, no backend of your own needed: frequency,
 | `tnads_fallback_providers` | String | `admob,levelplay` |
 | `tnads_config` | JSON | A whole JSON as in [Remote settings](#3-remote-settings-cấu-hình-từ-server), e.g. `providers` with every ad unit id. (Cả JSON như mục 3, ví dụ `providers` với mọi ID.) |
 
-Rules (Quy tắc):
+Rules for A and B (Quy tắc chung):
 - **Every field** of `TNGameAdsConfig` works, in snake_case or camelCase (`tnads_interstitial_cooldown` = `tnads_interstitialCooldown`). (Mọi trường của cấu hình đều dùng được, viết snake_case hay camelCase.)
 - Values are converted to the field's type: numbers use `.` as decimal point, booleans `true/false/1/0`, enums by name (`top`) or number. Lists and objects (`providers`, `privacy`, `testDeviceIds`) take JSON; lists of text also take `a,b,c`. (Giá trị được đổi theo kiểu của trường; danh sách / object nhận JSON.)
-- Per-field parameters win over `tnads_config`. An invalid value is skipped with a warning; the others still apply. (Tham số từng trường được ưu tiên hơn `tnads_config`. Giá trị lỗi bị bỏ qua kèm cảnh báo.)
+- Order: `tnads_config` JSON, then fields, then ad unit ids; a mapped name wins over the prefix. An invalid value is skipped with a warning; the others still apply. (Thứ tự: JSON `tnads_config`, rồi các trường, rồi ID quảng cáo; tên đã ánh xạ được ưu tiên hơn tiền tố. Giá trị lỗi bị bỏ qua kèm cảnh báo, các giá trị khác vẫn áp dụng.)
 - Only values published on Firebase are used. Delete a parameter in the console and the field goes back to the local config at the next launch. (Chỉ dùng giá trị publish trên Firebase. Xoá tham số thì lần mở sau trường đó quay về cấu hình local.)
 - `autoInitialize`, `waitForRemoteSettings`, `remoteSettingsTimeout` and `firebaseRemoteConfig` are read at startup only and cannot be changed remotely. (Các trường này chỉ đọc lúc khởi động, không đổi từ xa được.)
 
@@ -944,6 +967,7 @@ TNFirebaseRemoteConfig.ApplyActivatedValues();   // ads start now if waiting (qu
 | Option (`Firebase Remote Config ›`) | Default | Description (Mô tả) |
 |---|---|---|
 | Enabled | ✘ | Use Firebase Remote Config. (Dùng Firebase Remote Config.) |
+| Key Mappings | – | Your own parameter names → config field / ad unit id. (Tên tham số của game → trường cấu hình / ID quảng cáo.) |
 | Key Prefix | `tnads_` | Prefix of per-field parameters; empty = none. (Tiền tố tham số từng trường; để trống = không dùng.) |
 | Json Key | `tnads_config` | Parameter holding a whole JSON; empty = none. (Tham số chứa cả JSON; để trống = không dùng.) |
 | Fetch On Start | ✔ | Fetch + activate at startup. (Tự fetch + activate khi mở app.) |
@@ -1073,7 +1097,7 @@ Run the package tests (Chạy test của package): add `"testables": ["com.tn.ga
 | `IsPrivacyOptionsRequired`, `ShowPrivacyOptions(Action<string>)` | AdMob UMP privacy form. |
 | `SetUserId(string)`, `UserId` | Player id for SSV / server callbacks. (ID người chơi cho SSV.) |
 | `ApplyRemoteSettings(string json)` | Settings from your server. (Cấu hình từ server.) |
-| `ApplyRemoteValues(IDictionary<string,string>, string keyPrefix, string jsonKey = null)` | Key/value parameters, e.g. `tnads_interstitial_cooldown`. (Tham số dạng key/giá trị.) |
+| `ApplyRemoteValues(IDictionary<string,string>, string keyPrefix, string jsonKey = null)`, `ApplyRemoteValues(values, IEnumerable<RemoteKeyMapping>, keyPrefix, jsonKey)` | Key/value parameters: `tnads_*` names or your own names mapped to fields / ad unit ids. (Tham số dạng key/giá trị: tên `tnads_*` hoặc tên riêng của game.) |
 | `IsWaitingForRemoteSettings`, `ProceedWithoutRemoteSettings()` | Waiting for remote settings / start now with the local config. (Đang chờ cấu hình / khởi động luôn bằng cấu hình local.) |
 | `SetGamePauser(IGamePauser)` | Custom pause. (Tạm dừng tuỳ chỉnh.) |
 | `OpenDebugger()` | SDK debugger. |
@@ -1162,8 +1186,8 @@ TNGameAds removes the define automatically. If errors remain, remove `TNGAMEADS_
 (TNGameAds tự xoá define. Nếu vẫn lỗi, xoá define thủ công trong Player Settings.)
 
 **Firebase Remote Config values are not applied (Giá trị Firebase không được áp dụng)**
-Check that **SDK status** shows Firebase Remote Config installed, **Enabled** is ticked, the parameters start with `tnads_` and are **published**, and read the `[TNGameAds] Firebase Remote Config` / `Remote value` logs (unknown field, wrong type…). Changing provider / ids needs **Wait For Remote Settings**, otherwise it applies at the next launch.
-(Kiểm tra SDK status, đã tick Enabled, tham số bắt đầu bằng `tnads_` và đã **Publish**, rồi đọc log. Đổi provider / ID cần bật Wait For Remote Settings, nếu không sẽ áp dụng ở lần mở sau.)
+Check that **SDK status** shows Firebase Remote Config installed, **Enabled** is ticked, the parameters are listed in **Key Mappings** (or start with `tnads_`) and are **published**, and read the `[TNGameAds] Firebase Remote Config` / `Remote value` logs (unknown field, wrong type…). Changing provider / ids needs **Wait For Remote Settings**, otherwise it applies at the next launch.
+(Kiểm tra SDK status, đã tick Enabled, tham số có trong Key Mappings (hoặc bắt đầu bằng `tnads_`) và đã **Publish**, rồi đọc log. Đổi provider / ID cần bật Wait For Remote Settings, nếu không sẽ áp dụng ở lần mở sau.)
 
 **Rewarded is never ready (Video thưởng không bao giờ sẵn sàng)**
 Check the ids for the current platform, Test Mode, internet, and the `[TNGameAds] LoadFailed` logs. New AdMob / LevelPlay ad units may need a few hours to fill.

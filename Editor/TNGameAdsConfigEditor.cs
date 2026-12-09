@@ -106,6 +106,11 @@ namespace TNGameAds.Editor
                 if (!TNGameAdsSdkDetector.FirebaseRemoteConfig.Installed)
                     EditorGUILayout.HelpBox("Firebase Remote Config is enabled but its SDK is not installed — it is ignored. " +
                                             "(Đã bật Firebase Remote Config nhưng chưa cài SDK — sẽ bị bỏ qua.)", MessageType.Warning);
+                else if ((firebase.keyMappings == null || firebase.keyMappings.Count == 0) &&
+                         string.IsNullOrEmpty(firebase.keyPrefix) && string.IsNullOrEmpty(firebase.jsonKey))
+                    EditorGUILayout.HelpBox("Firebase: add your parameter names in Key Mappings (or set a Key Prefix) — " +
+                                            "nothing is read now. (Thêm tên tham số vào Key Mappings hoặc đặt Key Prefix — " +
+                                            "hiện chưa đọc tham số nào.)", MessageType.Warning);
                 else if (!config.waitForRemoteSettings)
                     EditorGUILayout.HelpBox("Firebase: tick Wait For Remote Settings so provider / ad unit id changes apply at " +
                                             "startup; otherwise they apply at the next launch (from the cache). (Tick Wait For " +

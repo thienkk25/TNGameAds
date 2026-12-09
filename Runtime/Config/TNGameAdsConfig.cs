@@ -96,6 +96,11 @@ namespace TNGameAds
                  "Settings để đổi provider / ID ngay khi mở app.)")]
         public bool enabled;
 
+        [Tooltip("Your own parameter names: each one sets a config field (interstitialCooldown) or an ad unit id " +
+                 "(admob.android.rewarded, admob.current.banner). Use the names your game already has in Firebase. " +
+                 "(Tên tham số của game: mỗi tham số đặt một trường cấu hình hoặc một ID quảng cáo. Dùng đúng tên game đã có.)")]
+        public List<RemoteKeyMapping> keyMappings = new List<RemoteKeyMapping>();
+
         [Tooltip("Parameters named <prefix><field> override one field each, e.g. tnads_interstitial_cooldown = 45 " +
                  "(snake_case or camelCase). Empty = no per-field parameters. (Mỗi tham số <prefix><tên trường> ghi đè một " +
                  "trường, ví dụ tnads_interstitial_cooldown = 45. Để trống = không dùng.)")]
@@ -356,6 +361,7 @@ namespace TNGameAds
                 if (testDeviceIds == null) testDeviceIds = new List<string>();
                 if (privacy == null) privacy = new PrivacyOptions();
                 if (firebaseRemoteConfig == null) firebaseRemoteConfig = new FirebaseRemoteConfigOptions();
+                if (firebaseRemoteConfig.keyMappings == null) firebaseRemoteConfig.keyMappings = new List<RemoteKeyMapping>();
                 interstitialEveryNthRequest = Math.Max(1, interstitialEveryNthRequest);
                 return true;
             }
@@ -363,6 +369,46 @@ namespace TNGameAds
             {
                 error = e.Message;
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// Sets one ad unit id. <paramref name="platform"/>: android, ios or current (the platform the game runs on);
+        /// <paramref name="slot"/>: appKey, rewarded, interstitial, banner, native. Creates the provider profile if missing.
+        /// (Đặt một ID quảng cáo. platform: android, ios hoặc current — nền tảng đang chạy.)
+        /// </summary>
+        public bool TrySetAdUnitId(string providerId, string platform, string slot, string value, out string error)
+        {
+            error = null;
+            if (string.IsNullOrWhiteSpace(providerId))
+            {
+                error = "empty provider id";
+                return false;
+            }
+
+            var profile = GetProfile(providerId.Trim().ToLowerInvariant());
+            AdUnitIds ids;
+            switch ((platform ?? "").Trim().ToLowerInvariant())
+            {
+                case "android": ids = profile.android; break;
+                case "ios": ids = profile.ios; break;
+                case "current": ids = profile.Current; break;
+                default:
+                    error = $"platform '{platform}' must be android, ios or current";
+                    return false;
+            }
+
+            value = value?.Trim() ?? "";
+            switch ((slot ?? "").Trim().ToLowerInvariant())
+            {
+                case "appkey": ids.appKey = value; return true;
+                case "rewarded": ids.rewarded = value; return true;
+                case "interstitial": ids.interstitial = value; return true;
+                case "banner": ids.banner = value; return true;
+                case "native": ids.native = value; return true;
+                default:
+                    error = $"'{slot}' must be appKey, rewarded, interstitial, banner or native";
+                    return false;
             }
         }
 
