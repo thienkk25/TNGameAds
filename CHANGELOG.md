@@ -3,7 +3,7 @@
 All notable changes to this package are documented here. Format: [Keep a Changelog](https://keepachangelog.com), versioning: [SemVer](https://semver.org).
 (Mọi thay đổi đáng chú ý của package được ghi tại đây.)
 
-## [Unreleased]
+## [1.4.0] - 2026-12-10
 
 ### Added (Thêm mới)
 - **Any number of ad unit ids per format**: `AdUnitIds.rewardedUnits` / `interstitialUnits` / `bannerUnits` / `nativeUnits` (`AdUnit`: placement, id, load mode), with an **Add id** button in the Inspector. An id can belong to a placement, or back up another id when it has no ad. Existing configs keep working. (Mỗi loại quảng cáo thêm được bao nhiêu ID tuỳ ý: theo vị trí, hoặc dự phòng cho nhau. Cấu hình cũ vẫn dùng được.)
