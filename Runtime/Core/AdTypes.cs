@@ -47,6 +47,29 @@ namespace TNGameAds
         OnDemand
     }
 
+    /// <summary>Load mode of one ad unit id. (Chế độ tải của một ID quảng cáo.)</summary>
+    public enum AdUnitLoadMode
+    {
+        /// <summary>Same as its format: rewardedLoadMode / interstitialLoadMode. (Theo loại quảng cáo.)</summary>
+        [UnityEngine.InspectorName("As default")]
+        FormatDefault,
+        /// <summary>See <see cref="AdLoadMode.Preload"/>. (Tải sẵn.)</summary>
+        Preload,
+        /// <summary>See <see cref="AdLoadMode.OnDemand"/>. (Tải khi cần.)</summary>
+        OnDemand
+    }
+
+    /// <summary>What a placement uses when its own ids have no ad. (Vị trí dùng gì khi ID riêng hết quảng cáo.)</summary>
+    public enum AdFallbackMode
+    {
+        /// <summary>The default id of the format. (ID mặc định.)</summary>
+        Default,
+        /// <summary>Nothing: the show fails. (Không dùng gì.)</summary>
+        None,
+        /// <summary>The ids of another placement, then that one's own fallback. (ID của một vị trí khác.)</summary>
+        Placement
+    }
+
     /// <summary>Where the banner is anchored. (Vị trí banner.)</summary>
     public enum BannerPosition
     {

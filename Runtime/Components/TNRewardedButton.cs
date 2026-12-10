@@ -12,7 +12,7 @@ namespace TNGameAds
     [AddComponentMenu("TNGameAds/Rewarded Button")]
     public sealed class TNRewardedButton : MonoBehaviour
     {
-        [Tooltip("Placement name for analytics / LevelPlay placements. (Tên vị trí quảng cáo.)")]
+        [Tooltip("Placement name: analytics, LevelPlay placements and the ad unit ids of this placement. (Tên vị trí quảng cáo; cũng để chọn ID riêng của vị trí.)")]
         public string placement = "rewarded_button";
 
         [Tooltip("Make the button non-interactable while no ad is ready. (Khoá nút khi chưa có quảng cáo.)")]
@@ -42,7 +42,7 @@ namespace TNGameAds
         void OnEnable()
         {
             TNAds.OnRewardedAvailabilityChanged += OnAvailabilityChanged;
-            if (loadOnEnable) TNAds.Load(AdFormat.Rewarded);
+            if (loadOnEnable) TNAds.Load(AdFormat.Rewarded, placement);
             Refresh();
         }
 
@@ -60,7 +60,7 @@ namespace TNGameAds
 
         void Refresh()
         {
-            var ready = TNAds.IsRewardedReady;
+            var ready = TNAds.IsRewardedReadyFor(placement);
             if (_button != null && disableWhenNotReady) _button.interactable = ready && !_busy;
             if (loadingIndicator != null) loadingIndicator.SetActive(!ready);
         }

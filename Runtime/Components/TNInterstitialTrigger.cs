@@ -23,7 +23,7 @@ namespace TNGameAds
         }
 
         /// <summary>Loads the ad now, e.g. from a UnityEvent. (Tải quảng cáo ngay.)</summary>
-        public void Load() => TNAds.Load(AdFormat.Interstitial);
+        public void Load() => TNAds.Load(AdFormat.Interstitial, placement);
 
         public void Show() => TNAds.ShowInterstitial(placement, _ => onClosed.Invoke());
     }

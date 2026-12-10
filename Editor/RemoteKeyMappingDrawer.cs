@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
 using UnityEngine;
 
@@ -56,24 +57,28 @@ namespace TNGameAds.Editor
                 labels.Add($"Config field (Trường cấu hình)/{field}");
             }
 
-            var providers = new List<string> { AdsProviderIds.AdMob, AdsProviderIds.LevelPlay };
-            if (config != null && config.providers != null)
-            {
-                foreach (var p in config.providers)
-                {
-                    if (p == null || string.IsNullOrWhiteSpace(p.providerId)) continue;
-                    var id = p.providerId.Trim().ToLowerInvariant();
-                    if (!providers.Contains(id)) providers.Add(id);
-                }
-            }
-
+            var providers = AdNetworks.All.Where(id => id != AdsProviderIds.Mock).ToList();
             foreach (var provider in providers)
             foreach (var platform in RemoteValueMapper.AdUnitIdPlatforms)
             foreach (var slot in RemoteValueMapper.AdUnitIdSlots)
             {
+                if (!AdUnitIdsDrawer.Shows(provider, slot)) continue;
                 values.Add($"{provider}.{platform}.{slot}");
                 var platformLabel = platform == "current" ? "current (nền tảng đang chạy)" : platform;
                 labels.Add($"Ad unit id (ID quảng cáo)/{provider}/{platformLabel}/{provider}.{platform}.{slot}");
+            }
+
+            // Ids of your placements: admob.android.rewarded.revive. (ID theo vị trí của bạn.)
+            if (config != null && config.providers != null)
+            {
+                foreach (var p in config.providers)
+                {
+                    if (p == null || !providers.Contains(AdNetworks.Normalize(p.providerId))) continue;
+                    AddPlacementIds(p, "current", p.android, values, labels);
+                    AddPlacementIds(p, "current", p.ios, values, labels);
+                    AddPlacementIds(p, "android", p.android, values, labels);
+                    AddPlacementIds(p, "ios", p.ios, values, labels);
+                }
             }
 
             // Keep a value typed elsewhere (custom provider...). (Giữ giá trị không có trong danh sách.)
@@ -81,6 +86,25 @@ namespace TNGameAds.Editor
             {
                 values.Add(current);
                 labels.Add(current);
+            }
+        }
+
+        static void AddPlacementIds(ProviderProfile profile, string platform, AdUnitIds ids, List<string> values,
+            List<string> labels)
+        {
+            if (ids == null) return;
+            var provider = profile.providerId.Trim().ToLowerInvariant();
+            foreach (AdFormat format in System.Enum.GetValues(typeof(AdFormat)))
+            foreach (var unit in ids.UnitsOf(format))
+            {
+                var placement = unit?.placement?.Trim();
+                if (string.IsNullOrEmpty(placement)) continue;
+                var value = $"{provider}.{platform}.{format.ToString().ToLowerInvariant()}.{placement}";
+                if (values.Contains(value)) continue;
+                values.Add(value);
+                var platformLabel = platform == "current" ? "current (nền tảng đang chạy)" : platform;
+                // "/" would open a submenu. (Dấu "/" sẽ tạo menu con.)
+                labels.Add($"Ad unit id (ID quảng cáo)/{provider}/{platformLabel}/{value.Replace('/', '∕')}");
             }
         }
     }

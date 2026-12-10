@@ -35,7 +35,7 @@ namespace TNGameAds
         static string _userId;
         static bool _waitingForRemote;
         static readonly List<RemoteSettingsPatch> _pendingRemotePatches = new List<RemoteSettingsPatch>();
-        static readonly List<AdFormat> _pendingLoads = new List<AdFormat>();
+        static readonly List<(AdFormat format, string placement)> _pendingLoads = new List<(AdFormat, string)>();
         static bool _pendingNative;
         static NativeOverlayOptions _pendingNativeOptions;
         static string _pendingNativePlacement;
@@ -69,6 +69,13 @@ namespace TNGameAds
         public static bool IsInterstitialReady => _manager != null && _manager.IsInterstitialReady;
         /// <summary>Interstitial loaded AND not blocked by cooldown. (Đã tải và không bị giãn cách.)</summary>
         public static bool CanShowInterstitial => _manager != null && _manager.CanShowInterstitial;
+        /// <summary>
+        /// A rewarded ad can be shown at this placement: from its own ad unit ids or from its fallback.
+        /// (Hiện được video thưởng ở vị trí này: từ ID riêng hoặc ID dự phòng.)
+        /// </summary>
+        public static bool IsRewardedReadyFor(string placement) => _manager != null && _manager.IsRewardedReadyFor(placement);
+        /// <summary>Same for interstitials. (Tương tự cho interstitial.)</summary>
+        public static bool IsInterstitialReadyFor(string placement) => _manager != null && _manager.IsInterstitialReadyFor(placement);
         public static bool IsShowingFullscreenAd => _manager != null && _manager.IsShowingFullscreenAd;
 
         // ------------------------------------------------------------------ init (khởi tạo)
@@ -198,7 +205,7 @@ namespace TNGameAds
             _manager.RewardedAvailabilityChanged += ready => OnRewardedAvailabilityChanged?.Invoke(ready);
             _manager.FullscreenAdStateChanged += open => OnFullscreenAdStateChanged?.Invoke(open);
             if (_userId != null) _manager.SetUserId(_userId);
-            foreach (var format in _pendingLoads) _manager.Load(format);
+            foreach (var (format, placement) in _pendingLoads) _manager.Load(format, placement);
             _pendingLoads.Clear();
 
             if (_pendingBanner) _manager.ShowBanner(_pendingBannerPosition, _pendingBannerPlacement);
@@ -384,15 +391,20 @@ namespace TNGameAds
         /// Needed for formats set to OnDemand in the config; with Preload it does nothing extra. Safe before init.
         /// (Tải quảng cáo ngay — gọi khi mở màn hình có thể hiện nó. Cần cho loại đặt OnDemand; Preload thì không cần.)
         /// </summary>
-        public static void Load(AdFormat format)
+        public static void Load(AdFormat format) => Load(format, null);
+
+        /// <summary>
+        /// Same, for a placement that may have its own ad unit ids. (Tương tự, cho vị trí có thể có ID riêng.)
+        /// </summary>
+        public static void Load(AdFormat format, string placement)
         {
             if (_manager == null)
             {
-                if (!_pendingLoads.Contains(format)) _pendingLoads.Add(format);
+                if (!_pendingLoads.Contains((format, placement))) _pendingLoads.Add((format, placement));
                 return;
             }
 
-            _manager.Load(format);
+            _manager.Load(format, placement);
         }
 
         /// <summary>A show is waiting for an OnDemand load — keep your spinner on. (Đang chờ tải để hiện.)</summary>

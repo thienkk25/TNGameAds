@@ -3,6 +3,25 @@
 All notable changes to this package are documented here. Format: [Keep a Changelog](https://keepachangelog.com), versioning: [SemVer](https://semver.org).
 (Mọi thay đổi đáng chú ý của package được ghi tại đây.)
 
+## [Unreleased]
+
+### Added (Thêm mới)
+- **Any number of ad unit ids per format**: `AdUnitIds.rewardedUnits` / `interstitialUnits` / `bannerUnits` / `nativeUnits` (`AdUnit`: placement, id, load mode), with an **Add id** button in the Inspector. An id can belong to a placement, or back up another id when it has no ad. Existing configs keep working. (Mỗi loại quảng cáo thêm được bao nhiêu ID tuỳ ý: theo vị trí, hoặc dự phòng cho nhau. Cấu hình cũ vẫn dùng được.)
+- `TNAds.Load(format, placement)`, `IsRewardedReadyFor(placement)`, `IsInterstitialReadyFor(placement)`. (API theo vị trí.)
+- Remote key mapping targets with a placement: `admob.android.rewarded.revive`. (Ánh xạ ID của từng vị trí.)
+- **Fallback per placement** (`AdUnit.fallback` / `fallbackPlacement`, column *If no ad*): the default id, nothing, or another placement. (Chọn ID dự phòng cho từng vị trí: ID mặc định, không có, hoặc vị trí khác.)
+- Load mode for banner and native: config `bannerLoadMode` / `nativeLoadMode` (default `OnDemand`) and per id; `Preload` loads them hidden so they show at once. `TNAds.Load` works for them too. (Chế độ tải cho banner và native.)
+- For adapters: `IPreloadProvider`, `IMultiAdUnitProvider`, `AdSlotInfo`, `AdUnitWaterfall`. (Cho người viết adapter.)
+
+### Changed (Thay đổi)
+- Inspector: the free-text **All Provider Profiles** and **Fallback Providers** lists are replaced by **Backup networks**, picked from the networks found in the project; saved ids of an unknown network are pointed out and can be removed. (Thay hai danh sách gõ tay bằng **Mạng dự phòng** chọn từ các mạng có thật; ID của mạng không tồn tại được cảnh báo và xoá được.)
+- Inspector: each provider shows only the fields it uses (no App Key for AdMob, no Native for LevelPlay), and a button opens the Google Mobile Ads settings for the AdMob App ID. (Mỗi provider chỉ hiện ô nó dùng; có nút mở chỗ điền App ID của AdMob.)
+- `AdEventInfo.Placement` of load events is the placement when its own id is loading (previously always null). (Sự kiện tải có tên vị trí khi tải ID riêng.)
+- LevelPlay ad objects are created on the first load. (Đối tượng LevelPlay chỉ tạo khi tải lần đầu.)
+
+### Fixed (Sửa lỗi)
+- AdMob native revenue reported the placement of the last full-screen ad. (Doanh thu native của AdMob ghi nhầm vị trí.)
+
 ## [1.3.0] - 2026-12-09
 
 ### Added (Thêm mới)

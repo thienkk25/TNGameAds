@@ -11,8 +11,8 @@ namespace TNGameAds
     /// (Chuỗi dự phòng nhiều provider: tải từ provider đầu, không có quảng cáo thì chuyển sang provider tiếp theo.
     /// TNAds tự tạo khi cấu hình có provider dự phòng — ví dụ server quảng cáo riêng trước, AdMob sau.)
     /// </summary>
-    public sealed class CompositeAdsProvider : IAdsProvider, IServerSideVerificationProvider, IPrivacyOptionsProvider,
-        INativeOverlayProvider, ICustomNativeAdProvider, IDisposable
+    public sealed class CompositeAdsProvider : IAdsProvider, IMultiAdUnitProvider, IPreloadProvider, IServerSideVerificationProvider,
+        IPrivacyOptionsProvider, INativeOverlayProvider, ICustomNativeAdProvider, IDisposable
     {
         sealed class Child
         {
@@ -22,7 +22,7 @@ namespace TNGameAds
         }
 
         /// <summary>Intercepts load results of one child so the chain can move on. (Chặn kết quả tải của từng provider con.)</summary>
-        sealed class ChildListener : IAdsProviderListener
+        sealed class ChildListener : IMultiAdUnitListener
         {
             readonly CompositeAdsProvider _owner;
             readonly int _index;
@@ -33,18 +33,31 @@ namespace TNGameAds
                 _index = index;
             }
 
-            public void OnAdLoaded(AdFormat format) => _owner.OnChildLoaded(_index, format);
-            public void OnAdLoadFailed(AdFormat format, string error) => _owner.OnChildLoadFailed(_index, format, error);
+            public void OnAdLoaded(AdFormat format) => _owner.OnChildLoaded(_index, format, null);
+            public void OnAdLoadFailed(AdFormat format, string error) => _owner.OnChildLoadFailed(_index, format, null, error);
+            public void OnAdLoaded(AdFormat format, string slot) => _owner.OnChildLoaded(_index, format, slot);
+            public void OnAdLoadFailed(AdFormat format, string slot, string error) =>
+                _owner.OnChildLoadFailed(_index, format, slot, error);
             public void OnAdOpened(AdFormat format, string placement) => _owner._listener.OnAdOpened(format, placement);
             public void OnAdClicked(AdFormat format, string placement) => _owner._listener.OnAdClicked(format, placement);
             public void OnAdRevenuePaid(AdRevenue revenue) => _owner._listener.OnAdRevenuePaid(revenue);
             public void OnAdRewarded(AdFormat format, AdReward reward) => _owner._listener.OnAdRewarded(format, reward);
         }
 
+        /// <summary>Where one load is in the chain. (Một lượt tải đang ở đâu trong chuỗi.)</summary>
+        sealed class LoadState
+        {
+            public AdFormat Format;
+            public string Slot;
+            public bool Loading;
+            public int Index;
+            public string ChildSlot;
+            public readonly List<string> Errors = new List<string>();
+        }
+
         readonly List<Child> _children;
-        readonly Dictionary<AdFormat, int> _loadIndex = new Dictionary<AdFormat, int>();
-        readonly Dictionary<AdFormat, bool> _loading = new Dictionary<AdFormat, bool>();
-        readonly Dictionary<AdFormat, List<string>> _errors = new Dictionary<AdFormat, List<string>>();
+        readonly List<LoadState> _loads = new List<LoadState>();
+        readonly Dictionary<AdFormat, List<AdSlotInfo>> _slotCache = new Dictionary<AdFormat, List<AdSlotInfo>>();
         IAdsProviderListener _listener;
         AdsProviderContext _context;
         Action<bool, string> _onInit;
@@ -141,6 +154,8 @@ namespace TNGameAds
                     TNAdsLog.Exception(e);
                     OnChildInit(false, e.Message);
                 }
+
+                _slotCache.Clear(); // this provider knows its ids now (provider này đã biết ID của mình)
             }
         }
 
@@ -153,49 +168,105 @@ namespace TNGameAds
 
         // ------------------------------------------------------------------ load waterfall
 
-        public void Load(AdFormat format)
+        LoadState StateOf(AdFormat format, string slot)
         {
-            _loadIndex[format] = -1;
-            _errors[format] = new List<string>();
-            _loading[format] = true;
-            LoadNext(format);
+            foreach (var s in _loads)
+                if (s.Format == format && string.Equals(s.Slot, slot, StringComparison.OrdinalIgnoreCase)) return s;
+            var state = new LoadState { Format = format, Slot = slot };
+            _loads.Add(state);
+            return state;
         }
 
-        void LoadNext(AdFormat format)
+        /// <summary>The child's own slot for a slot of the chain. (Nhóm ID tương ứng trong provider con.)</summary>
+        static string ChildSlot(Child child, AdFormat format, string slot) =>
+            child.Provider is IMultiAdUnitProvider multi ? multi.ResolveSlot(format, slot) ?? "" : "";
+
+        static bool SameSlot(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Slots of every provider in the chain. (Nhóm ID của mọi provider trong chuỗi.)</summary>
+        public IReadOnlyList<AdSlotInfo> GetSlots(AdFormat format)
         {
-            for (var i = _loadIndex[format] + 1; i < _children.Count; i++)
+            if (_slotCache.TryGetValue(format, out var cached)) return cached;
+            var slots = new List<AdSlotInfo>();
+            foreach (var c in _children)
+            {
+                if (!Supports(c, format)) continue;
+                if (c.Provider is IMultiAdUnitProvider multi)
+                    foreach (var slot in multi.GetSlots(format)) AdSlotInfo.Add(slots, slot);
+                else
+                    AdSlotInfo.Add(slots, new AdSlotInfo(""));
+            }
+
+            if (slots.Count == 0) slots.Add(new AdSlotInfo(""));
+            _slotCache[format] = slots;
+            return slots;
+        }
+
+        public string ResolveSlot(AdFormat format, string placement) => AdSlotInfo.Resolve(GetSlots(format), placement);
+
+        public void Load(AdFormat format) => Load(format, ResolveSlot(format, null));
+
+        public void Load(AdFormat format, string slot)
+        {
+            var state = StateOf(format, slot ?? "");
+            state.Index = -1;
+            state.Errors.Clear();
+            state.Loading = true;
+            LoadNext(state);
+        }
+
+        void LoadNext(LoadState state)
+        {
+            var format = state.Format;
+            for (var i = state.Index + 1; i < _children.Count; i++)
             {
                 var child = _children[i];
                 if (!child.Initialized || !Supports(child, format)) continue;
-                _loadIndex[format] = i;
-                if (SafeIsReady(child, format))
+                state.Index = i;
+                var childSlot = ChildSlot(child, format, state.Slot);
+                state.ChildSlot = childSlot;
+                if (SafeIsReady(child, format, childSlot))
                 {
-                    OnChildLoaded(i, format);
+                    Loaded(state);
                     return;
                 }
 
+                // Two slots of the chain may use the same ad of this provider: request it once.
+                // (Hai nhóm có thể dùng chung một quảng cáo của provider này: chỉ tải một lần.)
+                if (_loads.Any(o => o != state && o.Loading && o.Format == format && o.Index == i &&
+                                    SameSlot(o.ChildSlot, childSlot))) return;
+
                 try
                 {
-                    child.Provider.Load(format);
+                    if (child.Provider is IMultiAdUnitProvider multi) multi.Load(format, childSlot);
+                    else child.Provider.Load(format);
                 }
                 catch (Exception e)
                 {
                     TNAdsLog.Exception(e);
-                    OnChildLoadFailed(i, format, e.Message);
+                    OnChildLoadFailed(i, format, childSlot, e.Message);
                 }
 
                 return;
             }
 
             // Every provider failed: let TNAds schedule a retry of the whole chain. (Tất cả đều lỗi: TNAds sẽ thử lại cả chuỗi.)
-            _loading[format] = false;
-            var errors = _errors.TryGetValue(format, out var list) && list.Count > 0
-                ? string.Join("; ", list)
-                : "no initialized provider";
-            _listener.OnAdLoadFailed(format, errors);
+            state.Loading = false;
+            _context.ReportLoadFailed(format, state.Slot,
+                state.Errors.Count > 0 ? string.Join("; ", state.Errors) : "no initialized provider");
         }
 
-        void OnChildLoaded(int index, AdFormat format)
+        void Loaded(LoadState state)
+        {
+            state.Loading = false;
+            _context.ReportLoaded(state.Format, state.Slot);
+        }
+
+        List<LoadState> WaitingFor(int index, AdFormat format, string childSlot) =>
+            _loads.FindAll(s => s.Loading && s.Format == format && s.Index == index && SameSlot(s.ChildSlot, childSlot));
+
+        // childSlot null: the provider does not say which one. (null: provider không nêu nhóm.)
+        void OnChildLoaded(int index, AdFormat format, string childSlot)
         {
             if (format == AdFormat.Banner)
             {
@@ -209,12 +280,11 @@ namespace TNGameAds
                 return;
             }
 
-            if (!_loading.TryGetValue(format, out var loading) || !loading || _loadIndex[format] != index) return;
-            _loading[format] = false;
-            _listener.OnAdLoaded(format);
+            foreach (var state in WaitingFor(index, format, childSlot ?? ChildSlot(_children[index], format, "")))
+                if (state.Loading) Loaded(state);
         }
 
-        void OnChildLoadFailed(int index, AdFormat format, string error)
+        void OnChildLoadFailed(int index, AdFormat format, string childSlot, string error)
         {
             if (format == AdFormat.Banner)
             {
@@ -228,40 +298,102 @@ namespace TNGameAds
                 return;
             }
 
-            if (!_loading.TryGetValue(format, out var loading) || !loading || _loadIndex[format] != index) return;
-            _errors[format].Add($"{_children[index].Provider.Id}: {error}");
-            TNAdsLog.Info($"Fallback chain: '{_children[index].Provider.Id}' has no {format} ({error}), trying next.");
-            LoadNext(format);
+            foreach (var state in WaitingFor(index, format, childSlot ?? ChildSlot(_children[index], format, "")))
+            {
+                state.Errors.Add($"{_children[index].Provider.Id}: {error}");
+                TNAdsLog.Info($"Fallback chain: '{_children[index].Provider.Id}' has no {format} ({error}), trying next.");
+                LoadNext(state);
+            }
         }
 
-        public bool IsReady(AdFormat format) => _children.Any(c => c.Initialized && SafeIsReady(c, format));
+        public bool IsReady(AdFormat format) => IsReady(format, ResolveSlot(format, null));
 
-        public void Show(AdFormat format, string placement, Action<AdShowStatus, string> onFinished)
+        public bool IsReady(AdFormat format, string slot) => ReadyChild(format, slot) != null;
+
+        Child ReadyChild(AdFormat format, string slot)
         {
-            var child = _children.FirstOrDefault(c => c.Initialized && SafeIsReady(c, format));
-            if (child == null)
-            {
-                onFinished(AdShowStatus.Failed, "no provider ready");
-                return;
-            }
+            foreach (var c in _children)
+                if (c.Initialized && SafeIsReady(c, format, ChildSlot(c, format, slot))) return c;
+            return null;
+        }
 
-            child.Provider.Show(format, placement, onFinished);
+        public void Show(AdFormat format, string placement, Action<AdShowStatus, string> onFinished) =>
+            Show(format, ResolveSlot(format, placement), placement, onFinished);
+
+        public void Show(AdFormat format, string slot, string placement, Action<AdShowStatus, string> onFinished)
+        {
+            var child = ReadyChild(format, slot);
+            if (child == null) onFinished(AdShowStatus.Failed, "no provider ready");
+            else if (child.Provider is IMultiAdUnitProvider multi)
+                multi.Show(format, ChildSlot(child, format, slot), placement, onFinished);
+            else child.Provider.Show(format, placement, onFinished);
         }
 
         static bool Supports(Child child, AdFormat format) =>
             !(child.Provider is IAdFormatSupport support) || support.Supports(format);
 
-        static bool SafeIsReady(Child child, AdFormat format)
+        static bool SafeIsReady(Child child, AdFormat format, string childSlot)
         {
             try
             {
-                return child.Provider.IsReady(format);
+                return child.Provider is IMultiAdUnitProvider multi
+                    ? multi.IsReady(format, childSlot)
+                    : child.Provider.IsReady(format);
             }
             catch (Exception e)
             {
                 TNAdsLog.Exception(e);
                 return false;
             }
+        }
+
+        // ------------------------------------------------------------------ preload of banner / native
+
+        /// <summary>
+        /// Preloads from the provider that would show the ad: the current one, else the first that can; the next one
+        /// when it has no ad. (Tải sẵn từ provider sẽ hiện quảng cáo; không có quảng cáo thì tới provider tiếp theo.)
+        /// </summary>
+        public void Preload(AdFormat format, string slot, Action<bool, string> onCompleted)
+        {
+            var current = format == AdFormat.Banner ? _bannerIndex : format == AdFormat.Native ? _nativeIndex : -1;
+            PreloadFrom(Math.Max(0, current), format, slot, new List<string>(), onCompleted);
+        }
+
+        void PreloadFrom(int start, AdFormat format, string slot, List<string> errors, Action<bool, string> onCompleted)
+        {
+            for (var i = start; i < _children.Count; i++)
+            {
+                var child = _children[i];
+                var canShow = format == AdFormat.Banner
+                    ? child.Initialized && Supports(child, format)
+                    : format == AdFormat.Native && CanServeNative<INativeOverlayProvider>(child);
+                if (!canShow) continue;
+
+                // It is shown first and loads when shown: nothing to prepare. (Nó được hiện trước và chỉ tải khi hiện.)
+                if (!(child.Provider is IPreloadProvider preloader)) break;
+
+                var next = i + 1;
+                preloader.Preload(format, ChildSlot(child, format, slot), (ok, error) =>
+                {
+                    if (ok)
+                    {
+                        onCompleted(true, null);
+                        return;
+                    }
+
+                    errors.Add($"{child.Provider.Id}: {error}");
+                    PreloadFrom(next, format, slot, errors, onCompleted);
+                });
+                return;
+            }
+
+            onCompleted(errors.Count == 0, errors.Count == 0 ? null : string.Join("; ", errors));
+        }
+
+        public void ClearPreloaded(AdFormat format)
+        {
+            foreach (var c in _children)
+                if (c.Initialized && c.Provider is IPreloadProvider preloader) preloader.ClearPreloaded(format);
         }
 
         // ------------------------------------------------------------------ banner waterfall

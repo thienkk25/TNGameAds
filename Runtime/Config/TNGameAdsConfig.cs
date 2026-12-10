@@ -5,25 +5,166 @@ using UnityEngine;
 namespace TNGameAds
 {
     /// <summary>
-    /// Ad unit ids of one provider on one platform.
-    /// (Bộ ID quảng cáo của một nhà cung cấp trên một nền tảng.)
+    /// One more ad unit id of a format, for a placement of your game. Several ids with the same placement back each
+    /// other up in order: the next one is tried when the previous has no ad.
+    /// (Một ID quảng cáo bổ sung, gắn với một vị trí trong game. Nhiều ID cùng vị trí sẽ dự phòng cho nhau theo thứ tự.)
+    /// </summary>
+    [Serializable]
+    public sealed class AdUnit
+    {
+        [Tooltip("Placement that uses this id, the name you pass to TNAds.Show... Empty = backup of the default id. " +
+                 "(Vị trí dùng ID này, là tên bạn truyền vào TNAds.Show... Để trống = dự phòng cho ID mặc định.)")]
+        public string placement = "";
+
+        [Tooltip("Ad unit id. (ID quảng cáo.)")]
+        public string id = "";
+
+        [Tooltip("When to load it. (Khi nào tải.)")]
+        public AdUnitLoadMode loadMode = AdUnitLoadMode.FormatDefault;
+
+        [Tooltip("What to use when this placement has no ad: the default id, nothing, or the ids of another placement. " +
+                 "(Khi vị trí này hết quảng cáo thì dùng: ID mặc định, không dùng gì, hoặc ID của vị trí khác.)")]
+        public AdFallbackMode fallback = AdFallbackMode.Default;
+
+        [Tooltip("The other placement, when Fallback is Placement. (Vị trí khác, khi Fallback là Placement.)")]
+        public string fallbackPlacement = "";
+
+        public AdUnit() { }
+
+        /// <summary>Sets <see cref="fallback"/>; null or "" = none. (Đặt vị trí dự phòng; null hoặc "" = không có.)</summary>
+        public AdUnit WithFallback(string otherPlacement)
+        {
+            fallback = string.IsNullOrWhiteSpace(otherPlacement) ? AdFallbackMode.None : AdFallbackMode.Placement;
+            fallbackPlacement = otherPlacement ?? "";
+            return this;
+        }
+
+        public AdUnit(string placement, string id, AdUnitLoadMode loadMode = AdUnitLoadMode.FormatDefault)
+        {
+            this.placement = placement;
+            this.id = id;
+            this.loadMode = loadMode;
+        }
+    }
+
+    /// <summary>
+    /// Ad unit ids of one provider on one platform: one default id per format, plus any number of extra ids
+    /// (<see cref="AdUnit"/>) for your placements.
+    /// (Bộ ID quảng cáo của một nhà cung cấp trên một nền tảng: mỗi loại một ID mặc định, cộng bao nhiêu ID bổ sung tuỳ ý.)
     /// </summary>
     [Serializable]
     public sealed class AdUnitIds
     {
-        [Tooltip("App ID / App Key. AdMob: the App ID must also be set in Assets > Google Mobile Ads > Settings. LevelPlay: App Key. " +
-                 "(AdMob: App ID cũng phải điền trong Google Mobile Ads Settings. LevelPlay: App Key.)")]
+        [Tooltip("LevelPlay App Key, or the key of your own provider. AdMob does not use it: set its App ID in " +
+                 "Assets > Google Mobile Ads > Settings. (App Key của LevelPlay hoặc provider riêng. AdMob không dùng: " +
+                 "điền App ID trong Google Mobile Ads Settings.)")]
         public string appKey = "";
-        [Tooltip("Rewarded ad unit id. (ID quảng cáo xem video nhận thưởng.)")]
+        [Tooltip("Default rewarded ad unit id. (ID mặc định của quảng cáo xem video nhận thưởng.)")]
         public string rewarded = "";
-        [Tooltip("Interstitial ad unit id. (ID quảng cáo toàn màn hình.)")]
+        [Tooltip("Default interstitial ad unit id. (ID mặc định của quảng cáo toàn màn hình.)")]
         public string interstitial = "";
-        [Tooltip("Banner ad unit id. (ID quảng cáo biểu ngữ.)")]
+        [Tooltip("Default banner ad unit id. (ID mặc định của quảng cáo biểu ngữ.)")]
         public string banner = "";
-        [Tooltip("Native ad unit id (AdMob native overlay). (ID quảng cáo gốc.)")]
+        [Tooltip("Default native ad unit id (AdMob native overlay). (ID mặc định của quảng cáo gốc.)")]
         public string native = "";
 
+        public List<AdUnit> rewardedUnits = new List<AdUnit>();
+        public List<AdUnit> interstitialUnits = new List<AdUnit>();
+        public List<AdUnit> bannerUnits = new List<AdUnit>();
+        public List<AdUnit> nativeUnits = new List<AdUnit>();
+
+        /// <summary>The main id of a format: the default one, or the first extra one. (ID chính của một loại.)</summary>
         public string Get(AdFormat format)
+        {
+            var id = DefaultId(format);
+            if (!string.IsNullOrWhiteSpace(id)) return id.Trim();
+            foreach (var u in UnitsOf(format))
+                if (u != null && !string.IsNullOrWhiteSpace(u.id)) return u.id.Trim();
+            return "";
+        }
+
+        /// <summary>The extra ids of a format; add to it to configure ids in code. (Các ID bổ sung của một loại.)</summary>
+        public List<AdUnit> UnitsOf(AdFormat format)
+        {
+            switch (format)
+            {
+                case AdFormat.Rewarded: return rewardedUnits ?? (rewardedUnits = new List<AdUnit>());
+                case AdFormat.Interstitial: return interstitialUnits ?? (interstitialUnits = new List<AdUnit>());
+                case AdFormat.Banner: return bannerUnits ?? (bannerUnits = new List<AdUnit>());
+                default: return nativeUnits ?? (nativeUnits = new List<AdUnit>());
+            }
+        }
+
+        /// <summary>
+        /// Ids of one slot, in the order to try them. The slot is a placement name from <see cref="GetSlots"/>, or ""
+        /// for the default ids. (Các ID của một nhóm, theo thứ tự thử. Nhóm là tên vị trí, hoặc "" cho ID mặc định.)
+        /// </summary>
+        public List<string> GetIds(AdFormat format, string slot)
+        {
+            slot = slot ?? "";
+            var ids = new List<string>();
+
+            void Add(string id)
+            {
+                if (string.IsNullOrWhiteSpace(id)) return;
+                id = id.Trim();
+                if (!ids.Contains(id)) ids.Add(id);
+            }
+
+            if (slot.Length == 0) Add(DefaultId(format));
+            foreach (var u in UnitsOf(format))
+                if (u != null && string.Equals(NameOf(u), slot, StringComparison.OrdinalIgnoreCase)) Add(u.id);
+            return ids;
+        }
+
+        /// <summary>
+        /// Slots of a format that have an id: "" (default) first, then one per placement. Never empty.
+        /// (Các nhóm ID của một loại: "" (mặc định) trước, rồi tới từng vị trí. Không bao giờ rỗng.)
+        /// </summary>
+        public List<AdSlotInfo> GetSlots(AdFormat format)
+        {
+            var slots = new List<AdSlotInfo>();
+            if (GetIds(format, "").Count > 0) slots.Add(new AdSlotInfo(""));
+            foreach (var u in UnitsOf(format))
+            {
+                if (u == null || string.IsNullOrWhiteSpace(u.id)) continue;
+                var name = NameOf(u);
+                if (name.Length == 0) continue;
+                AdLoadMode? mode = null;
+                if (u.loadMode == AdUnitLoadMode.Preload) mode = AdLoadMode.Preload;
+                else if (u.loadMode == AdUnitLoadMode.OnDemand) mode = AdLoadMode.OnDemand;
+                AdSlotInfo.Add(slots, new AdSlotInfo(name, mode, u.fallback, u.fallbackPlacement?.Trim()));
+            }
+
+            if (slots.Count == 0) slots.Add(new AdSlotInfo(""));
+            return slots;
+        }
+
+        /// <summary>
+        /// Ids of a slot, then those of its fallbacks — the whole list to try for a banner or a native ad.
+        /// (Các ID của một nhóm, rồi tới các nhóm dự phòng của nó.)
+        /// </summary>
+        public List<string> GetIdsWithFallback(AdFormat format, string slot)
+        {
+            var ids = GetIds(format, slot);
+            foreach (var other in AdSlotInfo.FallbackChain(GetSlots(format), slot))
+                foreach (var id in GetIds(format, other))
+                    if (!ids.Contains(id)) ids.Add(id);
+            return ids;
+        }
+
+        /// <summary>
+        /// Slot a placement uses: its own ids, otherwise the default ones (or the first slot when there is no default id).
+        /// (Nhóm ID của một vị trí: ID riêng, nếu không có thì ID mặc định, hoặc nhóm đầu tiên khi không có mặc định.)
+        /// </summary>
+        public string ResolveSlot(AdFormat format, string placement) => AdSlotInfo.Resolve(GetSlots(format), placement);
+
+        /// <summary>True when the format has at least one id. (Loại này có ít nhất một ID.)</summary>
+        public bool HasAny(AdFormat format) => Get(format).Length > 0;
+
+        static string NameOf(AdUnit unit) => unit.placement?.Trim() ?? "";
+
+        string DefaultId(AdFormat format)
         {
             switch (format)
             {
@@ -226,6 +367,14 @@ namespace TNGameAds
         [Tooltip("Same for interstitials. (Tương tự cho interstitial.)")]
         public AdLoadMode interstitialLoadMode = AdLoadMode.Preload;
 
+        [Tooltip("OnDemand: loaded when shown. Preload: loaded hidden at start so it shows at once (a hidden banner may " +
+                 "still refresh itself). (OnDemand: tải khi hiện. Preload: tải sẵn và giữ ẩn để hiện ngay — banner ẩn " +
+                 "vẫn có thể tự làm mới.)")]
+        public AdLoadMode bannerLoadMode = AdLoadMode.OnDemand;
+
+        [Tooltip("Same for the native overlay (AdMob). (Tương tự cho native overlay — AdMob.)")]
+        public AdLoadMode nativeLoadMode = AdLoadMode.OnDemand;
+
         [Tooltip("OnDemand: when ShowRewarded finds no ad, load it and show it if it arrives within N seconds (show a " +
                  "spinner meanwhile). 0 = answer NotReady at once. (OnDemand: chưa có quảng cáo thì tải và chờ tối đa N giây " +
                  "rồi hiện. 0 = trả NotReady ngay.)")]
@@ -290,7 +439,9 @@ namespace TNGameAds
             {
                 case AdFormat.Rewarded: return rewardedLoadMode;
                 case AdFormat.Interstitial: return interstitialLoadMode;
-                default: return AdLoadMode.OnDemand; // banner / native load when shown (tải khi hiện)
+                case AdFormat.Banner: return bannerLoadMode;
+                case AdFormat.Native: return nativeLoadMode;
+                default: return AdLoadMode.OnDemand;
             }
         }
 
@@ -374,8 +525,10 @@ namespace TNGameAds
 
         /// <summary>
         /// Sets one ad unit id. <paramref name="platform"/>: android, ios or current (the platform the game runs on);
-        /// <paramref name="slot"/>: appKey, rewarded, interstitial, banner, native. Creates the provider profile if missing.
-        /// (Đặt một ID quảng cáo. platform: android, ios hoặc current — nền tảng đang chạy.)
+        /// <paramref name="slot"/>: appKey, rewarded, interstitial, banner, native, or <c>format.placement</c> for the id of
+        /// one placement (<c>rewarded.revive</c>). Creates what is missing.
+        /// (Đặt một ID quảng cáo. platform: android, ios hoặc current — nền tảng đang chạy; slot có thể là rewarded.revive
+        /// để đặt ID của một vị trí.)
         /// </summary>
         public bool TrySetAdUnitId(string providerId, string platform, string slot, string value, out string error)
         {
@@ -399,6 +552,9 @@ namespace TNGameAds
             }
 
             value = value?.Trim() ?? "";
+            var dot = (slot ?? "").IndexOf('.');
+            if (dot >= 0) return TrySetPlacementId(ids, slot.Substring(0, dot), slot.Substring(dot + 1).Trim(), value, out error);
+
             switch ((slot ?? "").Trim().ToLowerInvariant())
             {
                 case "appkey": ids.appKey = value; return true;
@@ -410,6 +566,24 @@ namespace TNGameAds
                     error = $"'{slot}' must be appKey, rewarded, interstitial, banner or native";
                     return false;
             }
+        }
+
+        static bool TrySetPlacementId(AdUnitIds ids, string formatName, string placement, string value, out string error)
+        {
+            error = null;
+            if (placement.Length == 0 || !Enum.TryParse(formatName.Trim(), true, out AdFormat format) ||
+                !Enum.IsDefined(typeof(AdFormat), format))
+            {
+                error = $"'{formatName}.{placement}' must be rewarded, interstitial, banner or native, then a placement name";
+                return false;
+            }
+
+            var units = ids.UnitsOf(format);
+            var unit = units.Find(u => u != null &&
+                                       string.Equals(u.placement?.Trim(), placement, StringComparison.OrdinalIgnoreCase));
+            if (unit == null) units.Add(new AdUnit(placement, value));
+            else unit.id = value;
+            return true;
         }
 
         /// <summary>Runtime copy, so remote changes never touch the asset on disk. (Bản sao lúc chạy, không sửa file asset.)</summary>
