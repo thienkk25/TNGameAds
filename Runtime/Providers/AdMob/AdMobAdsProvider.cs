@@ -13,7 +13,7 @@ namespace TNGameAds.Providers
     /// (Adapter cho Google Mobile Ads — AdMob.)
     /// </summary>
     public sealed class AdMobAdsProvider : IAdsProvider, IPrivacyOptionsProvider, IServerSideVerificationProvider,
-        IAdFormatSupport, INativeOverlayProvider, IDisposable
+        IMultiAdUnitProvider, IPreloadProvider, IAdFormatSupport, INativeOverlayProvider, IDisposable
     {
         // Google's official sample ad units, used when testMode is on. (ID test chính thức của Google.)
 #if UNITY_IOS
@@ -31,37 +31,133 @@ namespace TNGameAds.Providers
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         static void Register() => AdsProviderRegistry.Register(AdsProviderIds.AdMob, () => new AdMobAdsProvider());
 
+        /// <summary>Full-screen ad of one group of ids, see <see cref="AdSlotInfo"/>. (Quảng cáo của một nhóm ID.)</summary>
+        sealed class FullscreenSlot
+        {
+            public string Name;
+            public AdUnitWaterfall Waterfall;
+            public RewardedAd Rewarded;
+            public InterstitialAd Interstitial;
+
+            public bool CanShow => Rewarded != null && Rewarded.CanShowAd() || Interstitial != null && Interstitial.CanShowAd();
+
+            public void Destroy()
+            {
+                Rewarded?.Destroy();
+                Interstitial?.Destroy();
+                Rewarded = null;
+                Interstitial = null;
+            }
+        }
+
+        // Google's ads expire after one hour. (Quảng cáo của Google hết hạn sau một giờ.)
+        const float NativeLifetime = 3300f;
+
+        /// <summary>Banner / native of one group of ids, on screen or preloaded. (Banner / native của một nhóm ID.)</summary>
+        abstract class OnScreenUnit
+        {
+            public string Slot;
+            public AdUnitWaterfall Load;
+            public bool Dead;
+            public Action<bool, string> Preloaded;
+
+            public void EndPreload(bool ok, string error)
+            {
+                var cb = Preloaded;
+                Preloaded = null;
+                cb?.Invoke(ok, error);
+            }
+
+            public void Destroy()
+            {
+                if (Dead) return;
+                Dead = true;
+                Load?.Cancel();
+                DestroyAd();
+                EndPreload(false, "destroyed");
+            }
+
+            protected abstract void DestroyAd();
+        }
+
+        sealed class BannerUnit : OnScreenUnit
+        {
+            public BannerView View;
+            public BannerPosition Position;
+            public bool Visible;
+            public bool Loaded;
+
+            protected override void DestroyAd() => View?.Destroy();
+        }
+
+        sealed class NativeUnit : OnScreenUnit
+        {
+            public NativeOverlayAd Ad;
+            public NativeOverlayOptions Rendered;
+            public float LoadedAt;
+
+            public bool Expired => Ad != null && Time.realtimeSinceStartup - LoadedAt > NativeLifetime;
+
+            protected override void DestroyAd()
+            {
+                Ad?.Destroy();
+                Ad = null;
+            }
+        }
+
         AdsProviderContext _ctx;
-        RewardedAd _rewarded;
-        InterstitialAd _interstitial;
-        BannerView _banner;
-        BannerPosition _bannerPosition;
+        readonly Dictionary<AdFormat, List<AdSlotInfo>> _slotInfos = new Dictionary<AdFormat, List<AdSlotInfo>>();
+        readonly Dictionary<AdFormat, List<FullscreenSlot>> _fullscreen = new Dictionary<AdFormat, List<FullscreenSlot>>();
+        BannerUnit _banner; // the one on screen (banner đang dùng)
+        readonly Dictionary<string, BannerUnit> _preloadedBanners = new Dictionary<string, BannerUnit>();
         string _bannerPlacement;
         string _fullscreenPlacement;
-        NativeOverlayAd _native;
-        bool _nativeLoading;
+        NativeUnit _native; // the one on screen (native đang dùng)
+        readonly Dictionary<string, NativeUnit> _preloadedNatives = new Dictionary<string, NativeUnit>();
         NativeOverlayOptions _nativeOptions;
-        NativeOverlayOptions _nativeRendered;
         string _nativePlacement;
         string _ssvUserId;
         string _ssvCustomData;
 
         public string Id => AdsProviderIds.AdMob;
 
-        string UnitId(AdFormat format)
-        {
-            if (_ctx.Config.testMode)
-            {
-                switch (format)
-                {
-                    case AdFormat.Rewarded: return TestRewarded;
-                    case AdFormat.Interstitial: return TestInterstitial;
-                    case AdFormat.Banner: return TestBanner;
-                    case AdFormat.Native: return TestNative;
-                }
-            }
+        /// <summary>Ids of a slot, in the order to try them. (Các ID của một nhóm, theo thứ tự thử.)</summary>
+        IReadOnlyList<string> UnitIds(AdFormat format, string slot) =>
+            _ctx.Config.testMode ? new List<string> { TestUnitId(format) } :
+            // Full-screen fallbacks are loaded and shown by TNAds. (Dự phòng toàn màn hình do TNAds xử lý.)
+            format == AdFormat.Banner || format == AdFormat.Native ? _ctx.Ids.GetIdsWithFallback(format, slot) :
+            _ctx.Ids.GetIds(format, slot);
 
-            return _ctx.Ids.Get(format);
+        static string TestUnitId(AdFormat format)
+        {
+            switch (format)
+            {
+                case AdFormat.Rewarded: return TestRewarded;
+                case AdFormat.Interstitial: return TestInterstitial;
+                case AdFormat.Banner: return TestBanner;
+                default: return TestNative;
+            }
+        }
+
+        // ------------------------------------------------------------------ slots (nhóm ID)
+
+        public IReadOnlyList<AdSlotInfo> GetSlots(AdFormat format) => SlotInfos(format);
+
+        public string ResolveSlot(AdFormat format, string placement) => AdSlotInfo.Resolve(SlotInfos(format), placement);
+
+        List<AdSlotInfo> SlotInfos(AdFormat format)
+        {
+            if (_ctx == null) return new List<AdSlotInfo> { new AdSlotInfo("") };
+            if (!_slotInfos.TryGetValue(format, out var slots)) _slotInfos[format] = slots = _ctx.Ids.GetSlots(format);
+            return slots;
+        }
+
+        FullscreenSlot FindSlot(AdFormat format, string slot)
+        {
+            if (!_fullscreen.TryGetValue(format, out var list)) return null;
+            foreach (var s in list)
+                if (string.Equals(s.Name, slot ?? "", StringComparison.OrdinalIgnoreCase)) return s;
+            return null;
         }
 
         // ------------------------------------------------------------------ init
@@ -149,7 +245,7 @@ namespace TNGameAds.Providers
             if (_ctx != null) ApplyRequestConfiguration();
         }
 
-        public bool Supports(AdFormat format) => _ctx == null || _ctx.Config.testMode || !string.IsNullOrEmpty(_ctx.Ids.Get(format));
+        public bool Supports(AdFormat format) => _ctx == null || _ctx.Config.testMode || _ctx.Ids.HasAny(format);
 
         /// <summary>
         /// AdMob SSV: user id + custom data are sent to the callback URL set on the rewarded ad unit in the AdMob console.
@@ -171,80 +267,96 @@ namespace TNGameAds.Providers
 
         // ------------------------------------------------------------------ load
 
-        public void Load(AdFormat format)
+        public void Load(AdFormat format) => Load(format, ResolveSlot(format, null));
+
+        public void Load(AdFormat format, string slotName)
         {
-            var unitId = UnitId(format);
-            if (string.IsNullOrEmpty(unitId))
+            slotName = slotName ?? "";
+            if (format != AdFormat.Rewarded && format != AdFormat.Interstitial)
             {
-                // Missing id: warn and stay "not ready" instead of retrying forever. (Thiếu ID: chỉ cảnh báo.)
-                _ctx.Warn($"AdMob {format} ad unit id is empty — {format} ads are off.");
+                _ctx.Listener.OnAdLoadFailed(format, "use ShowBanner for banners");
                 return;
             }
 
-            switch (format)
+            var slot = FindSlot(format, slotName);
+            if (slot == null)
             {
-                case AdFormat.Rewarded:
-                    RewardedAd.Load(unitId, new AdRequest(), (ad, error) => _ctx.Post(() =>
-                    {
-                        if (error != null || ad == null)
-                        {
-                            _ctx.Listener.OnAdLoadFailed(format, error?.GetMessage() ?? "null ad");
-                            return;
-                        }
+                var ids = UnitIds(format, slotName);
+                if (ids.Count == 0)
+                {
+                    // Missing id: warn and stay "not ready" instead of retrying forever. (Thiếu ID: chỉ cảnh báo.)
+                    _ctx.Warn($"AdMob {format} ad unit id is empty — {format} ads are off.");
+                    return;
+                }
 
-                        _rewarded?.Destroy();
-                        _rewarded = ad;
-                        ad.OnAdPaid += v => _ctx.Post(() => ReportRevenue(v, format, ad.GetResponseInfo(), unitId));
-                        _ctx.Listener.OnAdLoaded(format);
-                    }));
-                    break;
-
-                case AdFormat.Interstitial:
-                    InterstitialAd.Load(unitId, new AdRequest(), (ad, error) => _ctx.Post(() =>
-                    {
-                        if (error != null || ad == null)
-                        {
-                            _ctx.Listener.OnAdLoadFailed(format, error?.GetMessage() ?? "null ad");
-                            return;
-                        }
-
-                        _interstitial?.Destroy();
-                        _interstitial = ad;
-                        ad.OnAdPaid += v => _ctx.Post(() => ReportRevenue(v, format, ad.GetResponseInfo(), unitId));
-                        _ctx.Listener.OnAdLoaded(format);
-                    }));
-                    break;
-
-                default:
-                    _ctx.Listener.OnAdLoadFailed(format, "use ShowBanner for banners");
-                    break;
+                slot = new FullscreenSlot { Name = slotName };
+                var target = slot;
+                slot.Waterfall = new AdUnitWaterfall(ids, id => LoadUnit(format, target, id),
+                    () => _ctx.ReportLoaded(format, slotName),
+                    error => _ctx.ReportLoadFailed(format, slotName, error));
+                if (!_fullscreen.TryGetValue(format, out var list)) _fullscreen[format] = list = new List<FullscreenSlot>();
+                list.Add(slot);
             }
+
+            slot.Waterfall.Load();
         }
 
-        public bool IsReady(AdFormat format)
+        void LoadUnit(AdFormat format, FullscreenSlot slot, string unitId)
         {
-            switch (format)
+            if (format == AdFormat.Rewarded)
             {
-                case AdFormat.Rewarded: return _rewarded != null && _rewarded.CanShowAd();
-                case AdFormat.Interstitial: return _interstitial != null && _interstitial.CanShowAd();
-                default: return false;
+                RewardedAd.Load(unitId, new AdRequest(), (ad, error) => _ctx.Post(() =>
+                {
+                    if (error != null || ad == null)
+                    {
+                        slot.Waterfall.Failed(unitId, error?.GetMessage() ?? "null ad");
+                        return;
+                    }
+
+                    slot.Destroy();
+                    slot.Rewarded = ad;
+                    ad.OnAdPaid += v => _ctx.Post(() => ReportRevenue(v, format, ad.GetResponseInfo(), unitId));
+                    slot.Waterfall.Loaded(unitId);
+                }));
+                return;
             }
+
+            InterstitialAd.Load(unitId, new AdRequest(), (ad, error) => _ctx.Post(() =>
+            {
+                if (error != null || ad == null)
+                {
+                    slot.Waterfall.Failed(unitId, error?.GetMessage() ?? "null ad");
+                    return;
+                }
+
+                slot.Destroy();
+                slot.Interstitial = ad;
+                ad.OnAdPaid += v => _ctx.Post(() => ReportRevenue(v, format, ad.GetResponseInfo(), unitId));
+                slot.Waterfall.Loaded(unitId);
+            }));
         }
+
+        public bool IsReady(AdFormat format) => IsReady(format, ResolveSlot(format, null));
+
+        public bool IsReady(AdFormat format, string slot) => FindSlot(format, slot)?.CanShow ?? false;
 
         // ------------------------------------------------------------------ show
 
-        public void Show(AdFormat format, string placement, Action<AdShowStatus, string> onFinished)
+        public void Show(AdFormat format, string placement, Action<AdShowStatus, string> onFinished) =>
+            Show(format, ResolveSlot(format, placement), placement, onFinished);
+
+        public void Show(AdFormat format, string slot, string placement, Action<AdShowStatus, string> onFinished)
         {
-            if (format == AdFormat.Rewarded) ShowRewarded(placement, onFinished);
-            else if (format == AdFormat.Interstitial) ShowInterstitial(placement, onFinished);
+            if (format == AdFormat.Rewarded) ShowRewarded(FindSlot(format, slot), placement, onFinished);
+            else if (format == AdFormat.Interstitial) ShowInterstitial(FindSlot(format, slot), placement, onFinished);
             else onFinished(AdShowStatus.Failed, "unsupported format");
         }
 
-        void ShowRewarded(string placement, Action<AdShowStatus, string> onFinished)
+        void ShowRewarded(FullscreenSlot slot, string placement, Action<AdShowStatus, string> onFinished)
         {
             _fullscreenPlacement = placement;
-            var ad = _rewarded;
-            _rewarded = null;
+            var ad = slot?.Rewarded;
+            if (slot != null) slot.Rewarded = null;
             if (ad == null || !ad.CanShowAd())
             {
                 ad?.Destroy();
@@ -297,11 +409,11 @@ namespace TNGameAds.Providers
             }));
         }
 
-        void ShowInterstitial(string placement, Action<AdShowStatus, string> onFinished)
+        void ShowInterstitial(FullscreenSlot slot, string placement, Action<AdShowStatus, string> onFinished)
         {
             _fullscreenPlacement = placement;
-            var ad = _interstitial;
-            _interstitial = null;
+            var ad = slot?.Interstitial;
+            if (slot != null) slot.Interstitial = null;
             if (ad == null || !ad.CanShowAd())
             {
                 ad?.Destroy();
@@ -326,116 +438,294 @@ namespace TNGameAds.Providers
             ad.Show();
         }
 
+        // ------------------------------------------------------------------ preload (tải sẵn)
+
+        public void Preload(AdFormat format, string slot, Action<bool, string> onCompleted)
+        {
+            slot = slot ?? "";
+            if (format == AdFormat.Banner)
+            {
+                if (_banner != null && _banner.Slot == slot)
+                {
+                    onCompleted(true, null);
+                    return;
+                }
+
+                if (_preloadedBanners.TryGetValue(slot, out var banner))
+                {
+                    if (banner.Loaded) onCompleted(true, null);
+                    else banner.Preloaded += onCompleted;
+                    return;
+                }
+
+                banner = CreateBanner(slot, _ctx.Config.bannerPosition);
+                Start(_preloadedBanners, banner, onCompleted);
+                return;
+            }
+
+            if (format != AdFormat.Native || _native != null && _native.Slot == slot)
+            {
+                onCompleted(true, null);
+                return;
+            }
+
+            if (_preloadedNatives.TryGetValue(slot, out var native))
+            {
+                if (native.Expired)
+                {
+                    _preloadedNatives.Remove(slot);
+                    native.Destroy();
+                }
+                else
+                {
+                    if (native.Ad != null) onCompleted(true, null);
+                    else native.Preloaded += onCompleted;
+                    return;
+                }
+            }
+
+            Start(_preloadedNatives, CreateNative(slot), onCompleted);
+        }
+
+        static void Start<T>(Dictionary<string, T> preloaded, T unit, Action<bool, string> onCompleted) where T : OnScreenUnit
+        {
+            if (unit == null) // no id: nothing to load (không có ID: không có gì để tải)
+            {
+                onCompleted(true, null);
+                return;
+            }
+
+            unit.Preloaded = onCompleted;
+            preloaded[unit.Slot] = unit;
+            unit.Load.Load();
+        }
+
+        public void ClearPreloaded(AdFormat format)
+        {
+            if (format == AdFormat.Banner) Clear(_preloadedBanners);
+            else if (format == AdFormat.Native) Clear(_preloadedNatives);
+        }
+
+        static void Clear<T>(Dictionary<string, T> preloaded) where T : OnScreenUnit
+        {
+            var units = new List<T>(preloaded.Values);
+            preloaded.Clear();
+            foreach (var unit in units) unit.Destroy();
+        }
+
+        static T Take<T>(Dictionary<string, T> preloaded, string slot) where T : OnScreenUnit
+        {
+            if (!preloaded.TryGetValue(slot, out var unit)) return null;
+            preloaded.Remove(slot);
+            return unit;
+        }
+
         // ------------------------------------------------------------------ banner
 
         public void ShowBanner(BannerPosition position, string placement)
         {
-            if (_banner != null && _bannerPosition == position)
+            var slot = ResolveSlot(AdFormat.Banner, placement);
+            if (_banner != null && _banner.Slot != slot) DestroyBanner(); // another placement with its own ids (vị trí khác có ID riêng)
+            _bannerPlacement = placement;
+
+            var isNew = false;
+            if (_banner == null)
             {
-                _banner.Show();
-                return;
+                _banner = Take(_preloadedBanners, slot);
+                if (_banner == null)
+                {
+                    _banner = CreateBanner(slot, position);
+                    isNew = true;
+                }
+                else if (_banner.Loaded)
+                {
+                    _ctx.Post(() => _ctx.Listener.OnAdLoaded(AdFormat.Banner));
+                }
             }
 
-            DestroyBanner();
+            var banner = _banner;
+            if (banner == null) return;
+            banner.Visible = true;
+            if (banner.Position != position)
+            {
+                banner.Position = position;
+                banner.View?.SetPosition(ToAdPosition(position));
+            }
 
-            var unitId = UnitId(AdFormat.Banner);
-            if (string.IsNullOrEmpty(unitId))
+            if (isNew) banner.Load.Load();
+            else banner.View?.Show();
+        }
+
+        static AdPosition ToAdPosition(BannerPosition p) => p == BannerPosition.Top ? AdPosition.Top : AdPosition.Bottom;
+
+        BannerUnit CreateBanner(string slot, BannerPosition position)
+        {
+            var ids = UnitIds(AdFormat.Banner, slot);
+            if (ids.Count == 0)
             {
                 _ctx.Warn("AdMob banner ad unit id is empty — banner is off.");
-                return;
+                return null;
             }
 
-            _bannerPosition = position;
-            _bannerPlacement = placement;
+            var unit = new BannerUnit { Slot = slot, Position = position };
+            unit.Load = new AdUnitWaterfall(ids, id => LoadBanner(unit, id),
+                () =>
+                {
+                    unit.Loaded = true;
+                    unit.EndPreload(true, null);
+                    if (unit == _banner) _ctx.Listener.OnAdLoaded(AdFormat.Banner);
+                },
+                error =>
+                {
+                    if (unit != _banner && Take(_preloadedBanners, slot) == unit) unit.EndPreload(false, error);
+                    if (unit == _banner) _ctx.Listener.OnAdLoadFailed(AdFormat.Banner, error);
+                    else unit.Destroy();
+                });
+            return unit;
+        }
+
+        void LoadBanner(BannerUnit unit, string unitId)
+        {
+            unit.View?.Destroy(); // the previous id had no ad (ID trước không có quảng cáo)
 
             var size = _ctx.Config.adaptiveBanner
                 ? AdSize.GetCurrentOrientationAnchoredAdaptiveBannerAdSizeWithWidth(AdSize.FullWidth)
                 : AdSize.Banner;
-            var banner = new BannerView(unitId, size, position == BannerPosition.Top ? AdPosition.Top : AdPosition.Bottom);
-            _banner = banner;
+            var view = new BannerView(unitId, size, ToAdPosition(unit.Position));
+            unit.View = view;
 
-            banner.OnBannerAdLoaded += () => _ctx.Post(() =>
+            view.OnBannerAdLoaded += () => _ctx.Post(() =>
             {
-                if (_banner == banner) _ctx.Listener.OnAdLoaded(AdFormat.Banner);
+                if (unit.Dead || unit.View != view) return;
+                if (!unit.Visible) view.Hide();
+                // Not waiting: an automatic refresh. (Không chờ tải: banner tự làm mới.)
+                if (!unit.Load.Loaded(unitId) && unit == _banner) _ctx.Listener.OnAdLoaded(AdFormat.Banner);
             });
-            banner.OnBannerAdLoadFailed += e => _ctx.Post(() =>
+            view.OnBannerAdLoadFailed += e => _ctx.Post(() =>
             {
-                if (_banner == banner) _ctx.Listener.OnAdLoadFailed(AdFormat.Banner, e?.GetMessage());
+                if (unit.Dead || unit.View != view) return;
+                if (!unit.Load.Failed(unitId, e?.GetMessage()) && unit == _banner)
+                    _ctx.Listener.OnAdLoadFailed(AdFormat.Banner, e?.GetMessage());
             });
-            banner.OnAdClicked += () => _ctx.Post(() => _ctx.Listener.OnAdClicked(AdFormat.Banner, _bannerPlacement));
-            banner.OnAdPaid += v => _ctx.Post(() => ReportRevenue(v, AdFormat.Banner, banner.GetResponseInfo(), unitId));
-            banner.LoadAd(new AdRequest());
+            view.OnAdClicked += () => _ctx.Post(() => _ctx.Listener.OnAdClicked(AdFormat.Banner, _bannerPlacement));
+            view.OnAdPaid += v => _ctx.Post(() => ReportRevenue(v, AdFormat.Banner, view.GetResponseInfo(), unitId));
+            if (!unit.Visible) view.Hide(); // a banner shows itself once loaded (banner tự hiện khi tải xong)
+            view.LoadAd(new AdRequest());
         }
 
-        public void HideBanner() => _banner?.Hide();
+        public void HideBanner()
+        {
+            if (_banner == null) return;
+            _banner.Visible = false;
+            _banner.View?.Hide();
+        }
 
         public void DestroyBanner()
         {
-            _banner?.Destroy();
+            var banner = _banner;
             _banner = null;
+            banner?.Destroy();
         }
 
         // ------------------------------------------------------------------ native overlay (quảng cáo gốc)
 
         public void ShowNativeOverlay(NativeOverlayOptions options, string placement)
         {
+            var slot = ResolveSlot(AdFormat.Native, placement);
+            if (_native != null && _native.Slot != slot) DestroyNativeOverlay(); // another placement with its own ids (vị trí khác có ID riêng)
             _nativeOptions = options ?? new NativeOverlayOptions();
             _nativePlacement = placement;
 
-            if (_native != null)
+            if (_native == null)
             {
-                RenderNative();
-                return;
+                var ready = Take(_preloadedNatives, slot);
+                if (ready != null && ready.Expired)
+                {
+                    ready.Destroy();
+                    ready = null;
+                }
+
+                _native = ready ?? CreateNative(slot);
+                if (_native == null) return;
+                if (ready == null) _native.Load.Load();
+                else if (ready.Ad != null) _ctx.Post(() => _ctx.Listener.OnAdLoaded(AdFormat.Native));
             }
 
-            if (_nativeLoading) return; // rendered with the latest options when loaded (vẽ khi tải xong)
+            // Still loading: rendered with the latest options when loaded. (Đang tải: vẽ khi tải xong.)
+            if (_native?.Ad != null) RenderNative();
+        }
 
-            var unitId = UnitId(AdFormat.Native);
-            if (string.IsNullOrEmpty(unitId))
+        NativeUnit CreateNative(string slot)
+        {
+            var ids = UnitIds(AdFormat.Native, slot);
+            if (ids.Count == 0)
             {
                 _ctx.Warn("AdMob native ad unit id is empty — native overlay is off.");
-                return;
+                return null;
             }
 
-            _nativeLoading = true;
+            var unit = new NativeUnit { Slot = slot };
+            unit.Load = new AdUnitWaterfall(ids, id => LoadNative(unit, id),
+                () =>
+                {
+                    unit.EndPreload(true, null);
+                    if (unit != _native) return;
+                    RenderNative();
+                    _ctx.Listener.OnAdLoaded(AdFormat.Native);
+                },
+                error =>
+                {
+                    if (unit != _native && Take(_preloadedNatives, slot) == unit) unit.EndPreload(false, error);
+                    if (unit == _native) _ctx.Listener.OnAdLoadFailed(AdFormat.Native, error);
+                    else unit.Destroy();
+                });
+            return unit;
+        }
+
+        void LoadNative(NativeUnit unit, string unitId)
+        {
             NativeOverlayAd.Load(unitId, new AdRequest(), new NativeAdOptions(), (ad, error) => _ctx.Post(() =>
             {
-                _nativeLoading = false;
-                if (error != null || ad == null)
+                if (unit.Dead)
                 {
-                    _ctx.Listener.OnAdLoadFailed(AdFormat.Native, error?.GetMessage() ?? "null ad");
+                    ad?.Destroy(); // destroyed or replaced while loading (đã huỷ hoặc thay thế khi đang tải)
                     return;
                 }
 
-                _native = ad;
-                _nativeRendered = null;
+                if (error != null || ad == null)
+                {
+                    unit.Load.Failed(unitId, error?.GetMessage() ?? "null ad");
+                    return;
+                }
+
+                unit.Ad = ad;
+                unit.LoadedAt = Time.realtimeSinceStartup;
                 ad.OnAdClicked += () => _ctx.Post(() => _ctx.Listener.OnAdClicked(AdFormat.Native, _nativePlacement));
                 ad.OnAdImpressionRecorded += () => _ctx.Post(() => _ctx.Listener.OnAdOpened(AdFormat.Native, _nativePlacement));
                 ad.OnAdPaid += v => _ctx.Post(() => ReportRevenue(v, AdFormat.Native, ad.GetResponseInfo(), unitId));
-                RenderNative();
-                _ctx.Listener.OnAdLoaded(AdFormat.Native);
+                unit.Load.Loaded(unitId);
             }));
         }
 
         void RenderNative()
         {
             var o = _nativeOptions;
-            if (_nativeRendered != null && o.SameStyleAs(_nativeRendered))
+            if (_native.Rendered != null && o.SameStyleAs(_native.Rendered))
             {
                 // Same look: just move it. (Cùng giao diện: chỉ di chuyển.)
                 if (o.position == NativeOverlayPosition.Custom)
                 {
                     ToDp(o.screenRect, out var x, out var y, out _, out _);
-                    _native.SetTemplatePosition(x, y);
+                    _native.Ad.SetTemplatePosition(x, y);
                 }
                 else
                 {
-                    _native.SetTemplatePosition(ToAdPosition(o.position));
+                    _native.Ad.SetTemplatePosition(ToAdPosition(o.position));
                 }
             }
             else
             {
-                if (_nativeRendered != null)
+                if (_native.Rendered != null)
                 {
                     // A template can be rendered once; reload for a new look. (Mẫu chỉ vẽ một lần; đổi kiểu thì tải lại.)
                     DestroyNativeOverlay();
@@ -447,17 +737,17 @@ namespace TNGameAds.Providers
                 if (o.position == NativeOverlayPosition.Custom)
                 {
                     ToDp(o.screenRect, out var x, out var y, out var w, out var h);
-                    _native.RenderTemplate(style, new AdSize(w, h), x, y);
+                    _native.Ad.RenderTemplate(style, new AdSize(w, h), x, y);
                 }
                 else
                 {
-                    _native.RenderTemplate(style, ToAdPosition(o.position));
+                    _native.Ad.RenderTemplate(style, ToAdPosition(o.position));
                 }
 
-                _nativeRendered = o.Clone();
+                _native.Rendered = o.Clone();
             }
 
-            _native.Show();
+            _native.Ad.Show();
         }
 
         static NativeTemplateStyle BuildStyle(NativeOverlayOptions o)
@@ -495,13 +785,13 @@ namespace TNGameAds.Providers
             h = Mathf.RoundToInt(r.height / scale);
         }
 
-        public void HideNativeOverlay() => _native?.Hide();
+        public void HideNativeOverlay() => _native?.Ad?.Hide();
 
         public void DestroyNativeOverlay()
         {
-            _native?.Destroy();
+            var native = _native;
             _native = null;
-            _nativeRendered = null;
+            native?.Destroy();
         }
 
         // ------------------------------------------------------------------ misc
@@ -519,7 +809,8 @@ namespace TNGameAds.Providers
                 // Response info is optional. (Thông tin phản hồi không bắt buộc.)
             }
 
-            var placement = format == AdFormat.Banner ? _bannerPlacement : _fullscreenPlacement;
+            var placement = format == AdFormat.Banner ? _bannerPlacement :
+                format == AdFormat.Native ? _nativePlacement : _fullscreenPlacement;
             _ctx.Listener.OnAdRevenuePaid(new AdRevenue(Id, network ?? "admob", format, placement, unitId,
                 value.Value / 1_000_000d, value.CurrencyCode, value.Precision.ToString()));
         }
@@ -534,12 +825,12 @@ namespace TNGameAds.Providers
 
         public void Dispose()
         {
-            _rewarded?.Destroy();
-            _interstitial?.Destroy();
+            foreach (var list in _fullscreen.Values)
+                foreach (var slot in list) slot.Destroy();
             DestroyBanner();
             DestroyNativeOverlay();
-            _rewarded = null;
-            _interstitial = null;
+            Clear(_preloadedBanners);
+            Clear(_preloadedNatives);
         }
     }
 }

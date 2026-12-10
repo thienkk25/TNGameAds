@@ -10,7 +10,7 @@ namespace TNGameAds
     /// You only need this class directly for tests or advanced setups.
     /// (Toàn bộ logic quảng cáo không phụ thuộc SDK. TNAds là lớp tĩnh bọc ngoài.)
     /// </summary>
-    public sealed class AdsManager : IAdsProviderListener, IDisposable
+    public sealed class AdsManager : IMultiAdUnitListener, IDisposable
     {
         const string DefaultPlacement = "default";
         // OnDemand loads stop after this many retries, so a placement nobody shows stops requesting.
@@ -19,20 +19,41 @@ namespace TNGameAds
 
         readonly TNGameAdsConfig _config;
         readonly IAdsProvider _provider;
+        readonly IMultiAdUnitProvider _multi; // null: one ad unit id per format (mỗi loại một ID)
         readonly IAdsScheduler _scheduler;
         readonly AdFreeService _adFree;
         readonly IGamePauser _pauser;
         readonly AdsPrivacy _privacy;
         readonly InterstitialPolicy _policy;
 
-        readonly Dictionary<AdFormat, bool> _loading = new Dictionary<AdFormat, bool>();
-        readonly Dictionary<AdFormat, int> _retryCount = new Dictionary<AdFormat, int>();
-        readonly Dictionary<AdFormat, bool> _retryScheduled = new Dictionary<AdFormat, bool>();
-        readonly Dictionary<AdFormat, bool> _wanted = new Dictionary<AdFormat, bool>();
-        readonly Dictionary<AdFormat, int> _retryGeneration = new Dictionary<AdFormat, int>();
+        /// <summary>Load state of one group of ad unit ids, see <see cref="AdSlotInfo"/>. (Trạng thái tải của một nhóm ID.)</summary>
+        sealed class Slot
+        {
+            public AdFormat Format;
+            public string Name;
+            public AdLoadMode? Mode;
+            public bool Loading;
+            public bool Wanted;
+            public bool RetryScheduled;
+            public int RetryCount;
+            public int RetryGeneration;
+            public List<Slot> Fallbacks; // in order, null = not computed (theo thứ tự, null = chưa tính)
+            public int FallbackIndex;    // next fallback to load after a failure (nhóm dự phòng sẽ tải tiếp theo)
+            public bool LoadedAsFallback; // only wanted by others, so no retries (chỉ tải hộ nhóm khác, không thử lại)
+            public readonly List<Slot> Waiting = new List<Slot>(); // slots that need this one (các nhóm đang cần nhóm này)
+
+            public string Placement => Name.Length == 0 ? null : Name; // in events (trong sự kiện)
+        }
+
+        readonly Dictionary<AdFormat, List<Slot>> _slots = new Dictionary<AdFormat, List<Slot>>();
+        // Banner / native ads kept ready but hidden. (Banner / native tải sẵn, đang ẩn.)
+        readonly Dictionary<AdFormat, List<Slot>> _preloads = new Dictionary<AdFormat, List<Slot>>();
+        // Load() calls made before init. (Các lệnh Load trước khi init xong.)
+        readonly List<(AdFormat format, string placement)> _earlyLoads = new List<(AdFormat, string)>();
 
         // A show waiting for an OnDemand load. (Lượt hiện đang chờ tải.)
         AdFormat? _waitFormat;
+        Slot _waitSlot;
         string _waitPlacement;
         string _waitCustomData;
         Action<AdResult> _waitCallback;
@@ -49,7 +70,7 @@ namespace TNGameAds
         bool _warnedNoNativeOverlay;
         NativeOverlayOptions _nativeOptions = new NativeOverlayOptions();
         string _nativePlacement = "native";
-        bool _lastRewardedReady;
+        int _lastRewardedMask;
         bool _disposed;
         string _userId;
         AdsProviderContext _context;
@@ -67,6 +88,7 @@ namespace TNGameAds
         {
             _config = config ? config : throw new ArgumentNullException(nameof(config));
             _provider = provider ?? throw new ArgumentNullException(nameof(provider));
+            _multi = provider as IMultiAdUnitProvider;
             _scheduler = scheduler ?? throw new ArgumentNullException(nameof(scheduler));
             _adFree = adFree ?? throw new ArgumentNullException(nameof(adFree));
             _pauser = pauser ?? new NoopGamePauser();
@@ -81,11 +103,8 @@ namespace TNGameAds
 
             foreach (AdFormat f in Enum.GetValues(typeof(AdFormat)))
             {
-                _loading[f] = false;
-                _retryCount[f] = 0;
-                _retryScheduled[f] = false;
-                _wanted[f] = false;
-                _retryGeneration[f] = 0;
+                _slots[f] = new List<Slot>();
+                _preloads[f] = new List<Slot>();
             }
 
             _adFree.Changed += OnAdFreeChanged;
@@ -105,19 +124,26 @@ namespace TNGameAds
         public string UserId => _userId;
         public TNGameAdsConfig Config => _config;
 
-        public bool IsRewardedReady
+        /// <summary>The default ad is ready; ask <see cref="IsRewardedReadyFor"/> for a placement with its own ids. (Quảng cáo mặc định đã sẵn sàng.)</summary>
+        public bool IsRewardedReady => IsRewardedReadyFor(null);
+
+        /// <summary>
+        /// Same for one placement, which may have its own ad unit ids; its fallbacks count too.
+        /// (Riêng cho một vị trí — vị trí có thể có ID riêng; tính cả các ID dự phòng.)
+        /// </summary>
+        public bool IsRewardedReadyFor(string placement)
         {
-            get
-            {
-                if (!_config.enableRewarded || _showingFullscreen) return false;
-                if (_adFree.IsAdFree && _config.adFreeGrantsRewardsInstantly) return true;
-                return State == AdsInitState.Initialized && SafeIsReady(AdFormat.Rewarded);
-            }
+            if (!_config.enableRewarded || _showingFullscreen) return false;
+            if (_adFree.IsAdFree && _config.adFreeGrantsRewardsInstantly) return true;
+            return State == AdsInitState.Initialized && ReadySlot(AdFormat.Rewarded, placement) != null;
         }
 
-        public bool IsInterstitialReady =>
+        public bool IsInterstitialReady => IsInterstitialReadyFor(null);
+
+        /// <summary>Same for one placement. (Riêng cho một vị trí.)</summary>
+        public bool IsInterstitialReadyFor(string placement) =>
             State == AdsInitState.Initialized && _config.enableInterstitial && !_adFree.IsAdFree &&
-            !_showingFullscreen && SafeIsReady(AdFormat.Interstitial);
+            !_showingFullscreen && ReadySlot(AdFormat.Interstitial, placement) != null;
 
         /// <summary>Ready AND allowed by the frequency cap right now. (Sẵn sàng và không bị giới hạn tần suất.)</summary>
         public bool CanShowInterstitial => IsInterstitialReady && _policy.IsTimeAllowed;
@@ -191,10 +217,14 @@ namespace TNGameAds
 
             State = AdsInitState.Initialized;
             TNAdsLog.Info($"Provider '{_provider.Id}' initialized. Ad-Free: {_adFree.IsAdFree}");
-            RequestLoad(AdFormat.Rewarded);
-            RequestLoad(AdFormat.Interstitial);
+            var early = _earlyLoads.ToArray();
+            _earlyLoads.Clear();
+            foreach (var (format, placement) in early) Load(format, placement);
+            RequestLoadAll(AdFormat.Rewarded);
+            RequestLoadAll(AdFormat.Interstitial);
             ApplyBanner();
             ApplyNativeOverlay();
+            PreloadOnScreen();
             NotifyRewardedAvailability();
             FireInitCallbacks(true);
         }
@@ -265,20 +295,22 @@ namespace TNGameAds
                 return;
             }
 
-            if (!SafeIsReady(format))
+            var ownSlot = SlotFor(format, placement);
+            var slot = ReadySlot(format, placement);
+            if (slot == null)
             {
-                var onDemand = _config.LoadModeOf(format) == AdLoadMode.OnDemand;
-                if (onDemand) Want(format);
-                else RequestLoad(format);
+                var onDemand = LoadModeOf(ownSlot) == AdLoadMode.OnDemand;
+                if (onDemand) Want(ownSlot);
+                else RequestLoad(ownSlot);
 
                 var wait = onDemand && !afterWait ? _config.OnDemandWaitOf(format) : 0f;
-                if (wait <= 0f || !_loading[format])
+                if (wait <= 0f || !ownSlot.Loading)
                 {
                     Reject(format, placement, AdShowStatus.NotReady, "no ad loaded", onFinished);
                     return;
                 }
 
-                BeginWait(format, placement, onFinished, customData, wait);
+                BeginWait(ownSlot, placement, onFinished, customData, wait);
                 return;
             }
 
@@ -301,12 +333,15 @@ namespace TNGameAds
             {
                 if (finished) return;
                 finished = true;
-                OnFullscreenFinished(format, placement, status, message, onFinished);
+                OnFullscreenFinished(slot, placement, status, message, onFinished);
             }
+
+            void Done(AdShowStatus status, string message) => _scheduler.Post(() => Finish(status, message));
 
             try
             {
-                _provider.Show(format, placement, (status, message) => _scheduler.Post(() => Finish(status, message)));
+                if (_multi != null) _multi.Show(format, slot.Name, placement, Done);
+                else _provider.Show(format, placement, Done);
             }
             catch (Exception e)
             {
@@ -315,9 +350,10 @@ namespace TNGameAds
             }
         }
 
-        void OnFullscreenFinished(AdFormat format, string placement, AdShowStatus status, string message,
+        void OnFullscreenFinished(Slot slot, string placement, AdShowStatus status, string message,
             Action<AdResult> onFinished)
         {
+            var format = slot.Format;
             _showingFullscreen = false;
             if (_config.pauseGameDuringAds) _pauser.Resume();
             SafeInvoke(FullscreenAdStateChanged, false);
@@ -342,9 +378,9 @@ namespace TNGameAds
             var reward = status == AdShowStatus.Rewarded ? _currentReward : default;
             _currentReward = default;
             // OnDemand: the ad was used, load again only when asked. (Đã dùng quảng cáo, chỉ tải lại khi được yêu cầu.)
-            if (_config.LoadModeOf(format) == AdLoadMode.OnDemand) _wanted[format] = false;
+            if (LoadModeOf(slot) == AdLoadMode.OnDemand) slot.Wanted = false;
             Deliver(onFinished, new AdResult(format, placement, status, message, reward));
-            RequestLoad(format);
+            RequestLoadAll(format); // ids may share one ad, e.g. in a fallback chain (các ID có thể dùng chung một quảng cáo)
             NotifyRewardedAvailability();
         }
 
@@ -360,8 +396,10 @@ namespace TNGameAds
         {
             _bannerWanted = true;
             if (position.HasValue) _bannerPosition = position.Value;
-            if (!string.IsNullOrEmpty(placement)) _bannerPlacement = placement;
+            var moved = !string.IsNullOrEmpty(placement) && placement != _bannerPlacement;
+            if (moved) _bannerPlacement = placement;
             ApplyBanner();
+            if (moved) RequestPreloads(AdFormat.Banner); // the previous placement needs a new one (vị trí cũ cần cái mới)
         }
 
         public void HideBanner()
@@ -408,8 +446,10 @@ namespace TNGameAds
         {
             _nativeWanted = true;
             if (options != null) _nativeOptions = options.Clone();
-            if (!string.IsNullOrEmpty(placement)) _nativePlacement = placement;
+            var moved = !string.IsNullOrEmpty(placement) && placement != _nativePlacement;
+            if (moved) _nativePlacement = placement;
             ApplyNativeOverlay();
+            if (moved) RequestPreloads(AdFormat.Native);
         }
 
         public void HideNativeOverlay()
@@ -520,40 +560,278 @@ namespace TNGameAds
         // ------------------------------------------------------------------ loading
 
         /// <summary>
-        /// Loads a rewarded / interstitial ad now, e.g. when the screen that may show it opens. Needed for OnDemand
-        /// formats; with Preload the ad is already loading. Safe before init.
+        /// Loads an ad now, e.g. when the screen that may show it opens. Needed for OnDemand formats; with Preload the
+        /// ad is already loading. Banner / native stay hidden until shown. Safe before init.
         /// (Tải quảng cáo ngay, ví dụ khi mở màn hình có thể hiện nó. Cần cho OnDemand; Preload thì đã tự tải.)
         /// </summary>
-        public void Load(AdFormat format)
+        /// <param name="placement">Loads the ad of this placement (it may have its own ids). (Tải cho vị trí này.)</param>
+        public void Load(AdFormat format, string placement = null)
         {
-            if (format != AdFormat.Rewarded && format != AdFormat.Interstitial)
+            var onScreen = format == AdFormat.Banner || format == AdFormat.Native;
+            if (onScreen && !(_provider is IPreloadProvider))
             {
                 TNAdsLog.Info($"Load({format}): banner / native load when shown. (Banner / native tải khi hiện.)");
                 return;
             }
 
-            if (_config.LoadModeOf(format) == AdLoadMode.OnDemand) Want(format);
-            else RequestLoad(format);
+            if (State != AdsInitState.Initialized)
+            {
+                if (!_earlyLoads.Contains((format, placement))) _earlyLoads.Add((format, placement));
+                return;
+            }
+
+            if (onScreen)
+            {
+                RequestPreload(format, PreloadSlotFor(format, placement));
+                return;
+            }
+
+            var slot = SlotFor(format, placement);
+            if (LoadModeOf(slot) == AdLoadMode.OnDemand) Want(slot);
+            else RequestLoad(slot);
+        }
+
+        // ---- slots (nhóm ID)
+
+        Slot SlotOf(AdFormat format, string name)
+        {
+            name = name ?? "";
+            var list = _slots[format];
+            foreach (var s in list)
+                if (string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)) return s;
+            var slot = new Slot { Format = format, Name = name };
+            list.Add(slot);
+            return slot;
+        }
+
+        /// <summary>Slot of a placement (null = default). Call after init. (Nhóm ID của một vị trí; gọi sau khi init.)</summary>
+        Slot SlotFor(AdFormat format, string placement)
+        {
+            if (_multi == null || format == AdFormat.Banner || format == AdFormat.Native) return SlotOf(format, "");
+            try
+            {
+                var known = _slots[format].Count;
+                var slot = SlotOf(format, _multi.ResolveSlot(format, placement));
+                if (_slots[format].Count != known) SyncSlots(format); // new slot: read its load mode (đọc chế độ tải)
+                return slot;
+            }
+            catch (Exception e)
+            {
+                TNAdsLog.Exception(e);
+                return SlotOf(format, "");
+            }
+        }
+
+        /// <summary>Every slot the provider has for a full-screen format. (Mọi nhóm ID của một loại.)</summary>
+        List<Slot> SyncSlots(AdFormat format)
+        {
+            var result = new List<Slot>();
+            try
+            {
+                if (_multi != null)
+                {
+                    foreach (var info in _multi.GetSlots(format))
+                    {
+                        var slot = SlotOf(format, info.Name);
+                        slot.Mode = info.LoadMode;
+                        slot.Fallbacks = null;
+                        result.Add(slot);
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                TNAdsLog.Exception(e);
+            }
+
+            if (result.Count == 0) result.Add(SlotOf(format, ""));
+            return result;
+        }
+
+        AdLoadMode LoadModeOf(Slot slot) => slot.Mode ?? _config.LoadModeOf(slot.Format);
+
+        /// <summary>
+        /// Slot to show at a placement: its own one, else the first fallback with an ad, else null.
+        /// (Nhóm để hiện ở một vị trí: ID riêng, hết quảng cáo thì nhóm dự phòng đầu tiên có quảng cáo, không nữa thì null.)
+        /// </summary>
+        Slot ReadySlot(AdFormat format, string placement)
+        {
+            var own = SlotFor(format, placement);
+            if (SafeIsReady(own)) return own;
+            foreach (var fallback in FallbacksOf(own))
+                if (SafeIsReady(fallback)) return fallback;
+            return null;
+        }
+
+        List<Slot> FallbacksOf(Slot slot)
+        {
+            if (slot.Fallbacks != null) return slot.Fallbacks;
+            var list = new List<Slot>();
+            if (_multi != null)
+            {
+                try
+                {
+                    foreach (var name in AdSlotInfo.FallbackChain(_multi.GetSlots(slot.Format), slot.Name))
+                        list.Add(SlotOf(slot.Format, name));
+                }
+                catch (Exception e)
+                {
+                    TNAdsLog.Exception(e);
+                }
+            }
+
+            return slot.Fallbacks = list;
+        }
+
+        /// <summary>
+        /// After a failed load: loads the next fallback that is not loaded by itself (OnDemand), one at a time.
+        /// (Sau khi tải lỗi: tải nhóm dự phòng OnDemand tiếp theo, mỗi lần một nhóm.)
+        /// </summary>
+        void LoadNextFallback(Slot slot)
+        {
+            var fallbacks = FallbacksOf(slot);
+            while (slot.FallbackIndex < fallbacks.Count)
+            {
+                var next = fallbacks[slot.FallbackIndex++];
+                if (SafeIsReady(next)) return;
+                if (!next.Loading)
+                {
+                    // Preload slots retry by themselves; a pending retry has just failed.
+                    // (Nhóm Preload tự thử lại; đang chờ thử lại nghĩa là vừa lỗi.)
+                    if (LoadModeOf(next) == AdLoadMode.Preload || next.RetryScheduled) continue;
+                    if (!next.Wanted)
+                    {
+                        next.Wanted = true;
+                        next.LoadedAsFallback = true;
+                        next.RetryCount = 0;
+                    }
+
+                    if (!next.Waiting.Contains(slot)) next.Waiting.Add(slot);
+                    RequestLoad(next);
+                    return;
+                }
+
+                if (!next.Waiting.Contains(slot)) next.Waiting.Add(slot);
+                return;
+            }
+        }
+
+        // ---- preload of banner / native (tải sẵn banner / native)
+
+        void PreloadOnScreen()
+        {
+            RequestPreloads(AdFormat.Banner);
+            RequestPreloads(AdFormat.Native);
+        }
+
+        /// <summary>Keeps one hidden ad ready for each slot set to Preload. (Giữ sẵn một quảng cáo cho mỗi nhóm Preload.)</summary>
+        void RequestPreloads(AdFormat format)
+        {
+            if (_disposed || State != AdsInitState.Initialized || !(_provider is IPreloadProvider preloader)) return;
+            try
+            {
+                if (_adFree.IsAdFree || !_config.IsFormatEnabled(format))
+                {
+                    preloader.ClearPreloaded(format);
+                    return;
+                }
+
+                if (_multi == null)
+                {
+                    if (_config.LoadModeOf(format) == AdLoadMode.Preload) RequestPreload(format, "");
+                    return;
+                }
+
+                foreach (var info in _multi.GetSlots(format))
+                    if ((info.LoadMode ?? _config.LoadModeOf(format)) == AdLoadMode.Preload)
+                        RequestPreload(format, info.Name ?? "");
+            }
+            catch (Exception e)
+            {
+                TNAdsLog.Exception(e);
+            }
+        }
+
+        string PreloadSlotFor(AdFormat format, string placement) => _multi?.ResolveSlot(format, placement) ?? "";
+
+        bool IsPreloadMode(AdFormat format, string name)
+        {
+            if (_multi != null)
+            {
+                foreach (var info in _multi.GetSlots(format))
+                    if (string.Equals(info.Name, name, StringComparison.OrdinalIgnoreCase))
+                        return (info.LoadMode ?? _config.LoadModeOf(format)) == AdLoadMode.Preload;
+            }
+
+            return _config.LoadModeOf(format) == AdLoadMode.Preload;
+        }
+
+        void RequestPreload(AdFormat format, string name)
+        {
+            if (_disposed || State != AdsInitState.Initialized || !(_provider is IPreloadProvider preloader)) return;
+            if (_adFree.IsAdFree || !_config.IsFormatEnabled(format)) return;
+
+            var slot = _preloads[format].Find(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (slot == null) _preloads[format].Add(slot = new Slot { Format = format, Name = name });
+            if (slot.Loading || slot.RetryScheduled) return;
+
+            slot.Loading = true;
+            var done = false;
+
+            void Completed(bool ok, string error)
+            {
+                if (done) return;
+                done = true;
+                slot.Loading = false;
+                if (ok || _disposed)
+                {
+                    slot.RetryCount = 0;
+                    return;
+                }
+
+                TNAdsLog.Info($"{format}{(name.Length > 0 ? $"[{name}]" : "")} preload failed: {error}");
+                // Loaded by an explicit Load(): it is loaded again when shown. (Do gọi Load(): sẽ tải lại khi hiện.)
+                if (!IsPreloadMode(format, name)) return;
+                slot.RetryScheduled = true;
+                _scheduler.Delay(RetryDelay(++slot.RetryCount), () =>
+                {
+                    slot.RetryScheduled = false;
+                    RequestPreload(format, name);
+                });
+            }
+
+            try
+            {
+                preloader.Preload(format, name, Completed);
+            }
+            catch (Exception e)
+            {
+                TNAdsLog.Exception(e);
+                Completed(false, e.Message);
+            }
         }
 
         // Explicit request for an OnDemand format: skip a pending back-off so the player does not wait for it.
         // (Yêu cầu trực tiếp: bỏ qua thời gian chờ thử lại để người chơi không phải đợi.)
-        void Want(AdFormat format)
+        void Want(Slot slot)
         {
-            if (!_wanted[format]) _retryCount[format] = 0;
-            _wanted[format] = true;
-            if (_retryScheduled[format])
+            if (!slot.Wanted) slot.RetryCount = 0;
+            slot.Wanted = true;
+            slot.LoadedAsFallback = false;
+            if (slot.RetryScheduled)
             {
-                _retryGeneration[format]++; // the pending retry timer becomes a no-op (bỏ lượt thử lại đang chờ)
-                _retryScheduled[format] = false;
+                slot.RetryGeneration++; // the pending retry timer becomes a no-op (bỏ lượt thử lại đang chờ)
+                slot.RetryScheduled = false;
             }
 
-            RequestLoad(format);
+            RequestLoad(slot);
         }
 
-        void BeginWait(AdFormat format, string placement, Action<AdResult> onFinished, string customData, float seconds)
+        void BeginWait(Slot slot, string placement, Action<AdResult> onFinished, string customData, float seconds)
         {
+            var format = slot.Format;
             _waitFormat = format;
+            _waitSlot = slot;
             _waitPlacement = placement;
             _waitCallback = onFinished;
             _waitCustomData = customData;
@@ -588,48 +866,57 @@ namespace TNGameAds
         void ClearWait()
         {
             _waitFormat = null;
+            _waitSlot = null;
             _waitPlacement = null;
             _waitCallback = null;
             _waitCustomData = null;
             _waitToken++;
         }
 
-        void RequestLoad(AdFormat format)
+        void RequestLoadAll(AdFormat format)
         {
+            if (_disposed || State != AdsInitState.Initialized) return;
+            foreach (var slot in SyncSlots(format)) RequestLoad(slot);
+        }
+
+        void RequestLoad(Slot slot)
+        {
+            var format = slot.Format;
             if (_disposed || State != AdsInitState.Initialized || format == AdFormat.Banner || format == AdFormat.Native) return;
             if (!_config.IsFormatEnabled(format)) return;
-            if (_config.LoadModeOf(format) == AdLoadMode.OnDemand && !_wanted[format]) return;
+            if (LoadModeOf(slot) == AdLoadMode.OnDemand && !slot.Wanted) return;
             if (format == AdFormat.Interstitial && _adFree.IsAdFree) return;
             if (_config.adFreeGrantsRewardsInstantly && _adFree.IsAdFree && format == AdFormat.Rewarded) return;
-            if (_loading[format] || _retryScheduled[format] || SafeIsReady(format)) return;
+            if (slot.Loading || slot.RetryScheduled || SafeIsReady(slot)) return;
 
-            _loading[format] = true;
-            Emit(AdEventType.LoadRequested, format, null);
+            slot.Loading = true;
+            Emit(AdEventType.LoadRequested, format, slot.Placement);
             try
             {
-                _provider.Load(format);
+                if (_multi != null) _multi.Load(format, slot.Name);
+                else _provider.Load(format);
             }
             catch (Exception e)
             {
                 TNAdsLog.Exception(e);
-                ((IAdsProviderListener)this).OnAdLoadFailed(format, e.Message);
+                HandleLoadFailed(slot, e.Message);
             }
         }
 
-        void ScheduleRetry(AdFormat format)
+        void ScheduleRetry(Slot slot)
         {
-            if (_retryScheduled[format]) return;
-            var attempt = ++_retryCount[format];
+            if (slot.RetryScheduled) return;
+            var attempt = ++slot.RetryCount;
             var delay = RetryDelay(attempt);
-            var generation = ++_retryGeneration[format];
-            _retryScheduled[format] = true;
+            var generation = ++slot.RetryGeneration;
+            slot.RetryScheduled = true;
             _scheduler.Delay(delay, () =>
             {
-                if (generation != _retryGeneration[format]) return;
-                _retryScheduled[format] = false;
-                if (format == AdFormat.Banner) ApplyBanner();
-                else if (format == AdFormat.Native) ApplyNativeOverlay();
-                else RequestLoad(format);
+                if (generation != slot.RetryGeneration) return;
+                slot.RetryScheduled = false;
+                if (slot.Format == AdFormat.Banner) ApplyBanner();
+                else if (slot.Format == AdFormat.Native) ApplyNativeOverlay();
+                else RequestLoad(slot);
             });
         }
 
@@ -638,11 +925,28 @@ namespace TNGameAds
 
         // ------------------------------------------------------------------ provider callbacks
 
-        void IAdsProviderListener.OnAdLoaded(AdFormat format)
+        // Without a slot: the default one. (Không nêu nhóm: nhóm mặc định.)
+        void IAdsProviderListener.OnAdLoaded(AdFormat format) => HandleLoaded(SlotFor(format, null));
+
+        void IAdsProviderListener.OnAdLoadFailed(AdFormat format, string error) =>
+            HandleLoadFailed(SlotFor(format, null), error);
+
+        void IMultiAdUnitListener.OnAdLoaded(AdFormat format, string slot) => HandleLoaded(Reported(format, slot));
+
+        void IMultiAdUnitListener.OnAdLoadFailed(AdFormat format, string slot, string error) =>
+            HandleLoadFailed(Reported(format, slot), error);
+
+        // Banner / native have one state, whatever the id. (Banner / native chỉ có một trạng thái.)
+        Slot Reported(AdFormat format, string slot) =>
+            format == AdFormat.Banner || format == AdFormat.Native ? SlotOf(format, "") : SlotOf(format, slot);
+
+        void HandleLoaded(Slot slot)
         {
-            _loading[format] = false;
-            _retryCount[format] = 0;
-            Emit(AdEventType.Loaded, format, null);
+            var format = slot.Format;
+            slot.Loading = false;
+            slot.RetryCount = 0;
+            slot.Waiting.Clear();
+            Emit(AdEventType.Loaded, format, slot.Placement);
 
             if (format == AdFormat.Banner)
             {
@@ -679,7 +983,8 @@ namespace TNGameAds
             }
 
             if (format == AdFormat.Rewarded) NotifyRewardedAvailability();
-            if (_waitFormat == format) ResumeWait();
+            // A fallback may serve the waiting placement too. (Nhóm dự phòng cũng dùng được cho vị trí đang chờ.)
+            if (_waitFormat == format && (slot == _waitSlot || FallbacksOf(_waitSlot).Contains(slot))) ResumeWait();
         }
 
         void ApplyBannerHidden()
@@ -702,10 +1007,11 @@ namespace TNGameAds
             }
         }
 
-        void IAdsProviderListener.OnAdLoadFailed(AdFormat format, string error)
+        void HandleLoadFailed(Slot slot, string error)
         {
-            _loading[format] = false;
-            Emit(AdEventType.LoadFailed, format, null, error);
+            var format = slot.Format;
+            slot.Loading = false;
+            Emit(AdEventType.LoadFailed, format, slot.Placement, error);
 
             if (format == AdFormat.Native)
             {
@@ -719,7 +1025,7 @@ namespace TNGameAds
                 }
 
                 _nativeCreated = false;
-                if (_nativeWanted) ScheduleRetry(format);
+                if (_nativeWanted) ScheduleRetry(slot);
                 return;
             }
 
@@ -735,25 +1041,55 @@ namespace TNGameAds
                 }
 
                 _bannerCreated = false;
-                if (_bannerWanted) ScheduleRetry(format);
+                if (_bannerWanted) ScheduleRetry(slot);
                 return;
             }
 
-            if (_waitFormat == format) EndWait(AdShowStatus.NotReady, error);
-
-            if (_config.LoadModeOf(format) == AdLoadMode.OnDemand)
+            // Set the retry before trying fallbacks, so two slots that back each other up can't load in a circle.
+            // (Hẹn thử lại trước khi dùng dự phòng, để hai nhóm dự phòng cho nhau không tải vòng lặp.)
+            var asFallback = slot.LoadedAsFallback;
+            if (asFallback)
             {
-                if (!_wanted[format]) return;
-                if (_retryCount[format] >= OnDemandMaxRetries)
+                // Not retried: the slots that wanted it retry and come back here. (Không thử lại: nhóm cần nó sẽ thử lại.)
+                slot.LoadedAsFallback = false;
+                slot.Wanted = false;
+            }
+            else
+            {
+                RetryLater(slot);
+            }
+
+            var waiting = slot.Waiting.ToArray();
+            slot.Waiting.Clear();
+            if (!asFallback)
+            {
+                slot.FallbackIndex = 0;
+                LoadNextFallback(slot);
+            }
+
+            foreach (var other in waiting)
+                if (!SafeIsReady(other)) LoadNextFallback(other);
+
+            if (_waitFormat == format && !_waitSlot.Loading && !FallbacksOf(_waitSlot).Exists(s => s.Loading))
+                EndWait(AdShowStatus.NotReady, error);
+        }
+
+        void RetryLater(Slot slot)
+        {
+            if (LoadModeOf(slot) == AdLoadMode.OnDemand)
+            {
+                if (!slot.Wanted) return;
+                if (slot.RetryCount >= OnDemandMaxRetries)
                 {
-                    TNAdsLog.Info($"{format}: no ad after {OnDemandMaxRetries} retries — stopped until the next Load / Show. " +
+                    TNAdsLog.Info($"{slot.Format}{(slot.Name.Length > 0 ? $"[{slot.Name}]" : "")}: no ad after " +
+                                  $"{OnDemandMaxRetries} retries — stopped until the next Load / Show. " +
                                   "(Dừng tải cho tới lần Load / Show sau.)");
-                    _wanted[format] = false;
+                    slot.Wanted = false;
                     return;
                 }
             }
 
-            ScheduleRetry(format);
+            ScheduleRetry(slot);
         }
 
         void IAdsProviderListener.OnAdOpened(AdFormat format, string placement) =>
@@ -780,10 +1116,11 @@ namespace TNGameAds
             TNAdsLog.Info($"Ad-Free changed: {adFree}");
             ApplyBanner();
             ApplyNativeOverlay();
+            PreloadOnScreen();
             if (!adFree)
             {
-                RequestLoad(AdFormat.Interstitial);
-                RequestLoad(AdFormat.Rewarded);
+                RequestLoadAll(AdFormat.Interstitial);
+                RequestLoadAll(AdFormat.Rewarded);
             }
 
             NotifyRewardedAvailability();
@@ -828,8 +1165,9 @@ namespace TNGameAds
             TNAdsLog.Verbose = _config.verboseLogging;
             ApplyBanner();
             ApplyNativeOverlay();
-            RequestLoad(AdFormat.Rewarded);
-            RequestLoad(AdFormat.Interstitial);
+            PreloadOnScreen();
+            RequestLoadAll(AdFormat.Rewarded);
+            RequestLoadAll(AdFormat.Interstitial);
             NotifyRewardedAvailability();
         }
 
@@ -850,16 +1188,28 @@ namespace TNGameAds
         void NotifyRewardedAvailability()
         {
             var ready = IsRewardedReady;
-            if (ready == _lastRewardedReady) return;
-            _lastRewardedReady = ready;
+            // One bit per placement with its own ids, so its buttons refresh too. (Mỗi vị trí có ID riêng một bit.)
+            var mask = ready ? 1 : 0;
+            if (_multi != null && State == AdsInitState.Initialized)
+            {
+                var bit = 1;
+                foreach (var slot in SyncSlots(AdFormat.Rewarded))
+                {
+                    if (IsRewardedReadyFor(slot.Name)) mask |= 1 << bit;
+                    bit = bit % 30 + 1;
+                }
+            }
+
+            if (mask == _lastRewardedMask) return;
+            _lastRewardedMask = mask;
             SafeInvoke(RewardedAvailabilityChanged, ready);
         }
 
-        bool SafeIsReady(AdFormat format)
+        bool SafeIsReady(Slot slot)
         {
             try
             {
-                return _provider.IsReady(format);
+                return _multi != null ? _multi.IsReady(slot.Format, slot.Name) : _provider.IsReady(slot.Format);
             }
             catch (Exception e)
             {

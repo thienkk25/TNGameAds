@@ -168,8 +168,8 @@ TNGameAds detects installed SDKs and turns on the matching adapter automatically
 
 ## Setting up keys and ad unit ids (Cài đặt key và ID quảng cáo)
 
-Every provider needs an **app key / App ID** plus one **ad unit id per format** (Rewarded, Interstitial, Banner), **separately for Android and iOS**. You get them from the provider's dashboard and paste them into Unity.
-(Mỗi provider cần **App Key / App ID** và **một ID cho mỗi loại quảng cáo** (Rewarded, Interstitial, Banner), **riêng cho Android và iOS**. Lấy trên dashboard của provider rồi dán vào Unity.)
+Every provider needs an **app key / App ID** plus **ad unit ids** (Rewarded, Interstitial, Banner, Native) — one or [several per format](#several-ids-of-one-format-nhiều-id-cho-một-loại) — **separately for Android and iOS**. You get them from the provider's dashboard and paste them into Unity.
+(Mỗi provider cần **App Key / App ID** và **ID quảng cáo** (Rewarded, Interstitial, Banner, Native) — mỗi loại một hoặc nhiều ID — **riêng cho Android và iOS**. Lấy trên dashboard của provider rồi dán vào Unity.)
 
 > These ids are not secrets — they ship inside your app, so committing the config asset is fine.
 > (Các ID này không phải bí mật — chúng nằm sẵn trong app, commit file cấu hình là bình thường.)
@@ -197,7 +197,6 @@ Every provider needs an **app key / App ID** plus one **ad unit id per format** 
    ```
    admob
    ├── Android
-   │   ├── App Key       (optional, not used by the AdMob adapter / tuỳ chọn, adapter AdMob không dùng)
    │   ├── Rewarded      ca-app-pub-1234567890123456/1111111111
    │   ├── Interstitial  ca-app-pub-1234567890123456/2222222222
    │   └── Banner        ca-app-pub-1234567890123456/3333333333
@@ -240,10 +239,48 @@ Every provider needs an **app key / App ID** plus one **ad unit id per format** 
 6. **Test (Kiểm tra)** — with **Test Mode** on, TNGameAds enables the LevelPlay Test Suite and validates the integration (see the log). Call `TNAds.OpenDebugger()` from a debug button to open the Test Suite on device. Register your device as a test device in the dashboard to get test ads.
    (Bật **Test Mode** thì TNGameAds bật Test Suite và kiểm tra tích hợp. Gọi `TNAds.OpenDebugger()` để mở Test Suite trên máy. Đăng ký máy test trên dashboard để nhận quảng cáo test.)
 
+### Several ids of one format (Nhiều ID cho một loại)
+
+Three rewarded ids, two native ids? Press **+ Add … id** under the format — as many times as you need — and fill in the **placement** that uses the id.
+(Có 3 ID rewarded, 2 ID native? Bấm **+ Add … id** dưới loại đó — bao nhiêu lần cũng được — rồi điền **vị trí** dùng ID.)
+
+```
+Android
+├── Full-screen (Toàn màn hình)                 If no ad    Load mode
+│   ├── Rewarded       ca-app-pub-xxx/111                   Preload           (default id / ID mặc định)
+│   │   ├── revive     ca-app-pub-xxx/222       shop        As default
+│   │   ├── shop       ca-app-pub-xxx/333       Default     On Demand
+│   │   └── vip        ca-app-pub-xxx/888       None        On Demand
+│   └── Interstitial   ca-app-pub-xxx/444                   Preload
+└── On screen (Trên màn hình)
+    ├── Banner         ca-app-pub-xxx/555                   On Demand
+    └── Native         ca-app-pub-xxx/666                   On Demand
+        └── end_game   ca-app-pub-xxx/777       Default     Preload
+```
+
+The placement is the name you already pass when showing the ad (Vị trí chính là tên bạn truyền khi hiện quảng cáo):
+
+```csharp
+TNAds.ShowRewarded("revive", GiveLife);   // …/222, no ad → shop …/333, no ad → …/111 (hết thì dùng lần lượt)
+TNAds.ShowRewarded("vip", GiveGems);      // only …/888 (chỉ dùng …/888)
+TNAds.ShowRewarded("daily", GiveCoins);   // no id of its own: …/111 (không có ID riêng: dùng …/111)
+TNAds.ShowNativeOverlay(options, "end_game");   // …/777
+
+reviveButton.interactable = TNAds.IsRewardedReadyFor("revive");
+TNAds.Load(AdFormat.Rewarded, "shop");          // for On Demand ids (cho ID đặt On Demand)
+```
+
+- **If no ad** — what a placement uses when its own ids have no ad: `Default` (the format's default id), `None`, or **another placement**, whose own fallback comes next. For rewarded / interstitial an On Demand fallback is loaded only after the first one fails; banner and native try the ids one by one. (**If no ad / Dự phòng** — vị trí dùng gì khi ID riêng hết quảng cáo: `Default` (ID mặc định), `None` (không dùng gì), hoặc **một vị trí khác**, rồi tới dự phòng của vị trí đó. Với rewarded / interstitial, ID dự phòng On Demand chỉ tải sau khi ID đầu lỗi; banner và native thử lần lượt từng ID.)
+- **Placement left empty, or the same placement twice = backup**: the ids are tried in order, and the next one is requested only when the previous has no ad. (**Để trống vị trí, hoặc nhiều ID cùng vị trí = dự phòng**: thử lần lượt, ID sau chỉ được tải khi ID trước không có quảng cáo.)
+- **Load mode per id**: `As default` follows the default id's row (= the format's Load Mode); `On Demand` loads only when asked — use it for rarely shown placements so you don't preload every id. With `Preload`, each placement that has its own id keeps one ad loaded. (**Chế độ tải từng ID**: `On Demand` cho vị trí ít hiện để không phải tải sẵn mọi ID. Ở chế độ Preload, mỗi vị trí có ID riêng sẽ giữ sẵn một quảng cáo.)
+- **Banner and native** are `On Demand` by default: loaded when shown. `Preload` loads them hidden at start so they show at once — `TNAds.Load(AdFormat.Native, "end_game")` does it when you choose. Keep banners On Demand unless the first second matters: a hidden banner may still refresh itself, and on LevelPlay it is only reused at the same **Banner Position**. One of each is on screen at a time; showing another placement switches to its id. (**Banner và native** mặc định `On Demand`: tải khi hiện. `Preload` tải sẵn và giữ ẩn từ đầu để hiện ngay; `TNAds.Load(AdFormat.Native, "end_game")` để tải sẵn đúng lúc bạn muốn. Banner nên để On Demand: banner ẩn vẫn có thể tự làm mới, và với LevelPlay chỉ dùng lại được khi hiện đúng **Banner Position**. Mỗi lúc chỉ có một banner và một native; hiện ở vị trí khác thì chuyển sang ID của vị trí đó.)
+- With **Test Mode** on, AdMob uses Google's test id for all of them; the Editor's Mock provider ignores ids. (Bật Test Mode thì AdMob dùng ID test cho tất cả; Mock trong Editor không dùng ID.)
+
 ### Checklist (Kiểm tra lại)
 
 - [ ] Both **Android and iOS** are filled — the build target decides which set is used. (Điền đủ cả Android và iOS — build target quyết định bộ ID nào được dùng.)
 - [ ] The **SDK status** box in `Tools > TNGameAds > Settings` shows your SDK as installed. (Ô SDK status báo đã cài.)
+- [ ] Each provider shows only the fields it uses: AdMob has no **App Key** (its App ID goes in the Google Mobile Ads settings), LevelPlay has no **Native**. (Mỗi provider chỉ hiện ô nó dùng: AdMob không có App Key, LevelPlay không có Native.)
 - [ ] An empty id turns that format off and logs `... ad unit id is empty` — not an error, just a reminder. (ID trống thì loại đó tắt và có log nhắc.)
 - [ ] Press Play: the Editor uses the **Mock** provider; real ids are only used **on device**. (Trong Editor dùng Mock, ID thật chỉ chạy **trên thiết bị**.)
 - [ ] **Test Mode OFF** for the store build. (Tắt Test Mode khi build lên store.)
@@ -657,11 +694,11 @@ TNAds.OpenDebugger(); // AdMob Ad Inspector / LevelPlay Test Suite
 | Field | Default | Description (Mô tả) |
 |---|---|---|
 | **Active Provider** | `admob` | `admob`, `levelplay`, `mock` or your own id. (Provider đang dùng.) |
-| Fallback Providers | – | Providers tried in order when the active one has no ad. See [Fallback chain](#4-fallback-chain-chuỗi-provider-dự-phòng). (Provider dự phòng.) |
+| Backup networks (`fallbackProviders`) | – | Picked from a list; tried in order when the active provider has no ad. Each shows its own ids. See [Fallback chain](#4-fallback-chain-chuỗi-provider-dự-phòng). (Mạng dự phòng, chọn từ danh sách; ID của mạng nằm ngay bên dưới.) |
 | Use Mock In Editor | ✔ | Use simulated ads in the Editor. (Dùng quảng cáo giả trong Editor.) |
 | Test Mode | ✔ | Test ads. **Turn off before release.** (Quảng cáo test — **tắt trước khi phát hành**.) |
 | Test Device Ids | – | Devices that always get test ads (AdMob). (Thiết bị luôn nhận quảng cáo test.) |
-| Provider ad unit ids | – | Per provider, per platform: App Key, Rewarded, Interstitial, Banner, Native. (ID theo provider và nền tảng.) |
+| Provider ad unit ids | – | Per provider, per platform: App Key, Rewarded, Interstitial, Banner, Native; **+ Add … id** adds [more ids](#several-ids-of-one-format-nhiều-id-cho-một-loại). (ID theo provider và nền tảng; bấm **+ Add … id** để thêm ID.) |
 | Auto Initialize | ✔ | Start before the first scene. (Tự khởi tạo trước scene đầu.) |
 | Wait For Remote Settings | ✘ | Auto-initialize waits for `TNAds.ApplyRemoteSettings(json)`. (Chờ cấu hình từ server.) |
 | Remote Settings Timeout | 5 s | Then start with the local config. (Hết thời gian thì dùng cấu hình local.) |
@@ -676,6 +713,7 @@ TNAds.OpenDebugger(); // AdMob Ad Inspector / LevelPlay Test Suite
 | Rewarded Resets Interstitial Cooldown | ✔ | After a rewarded video, wait a full cooldown. (Sau video thưởng sẽ chờ đủ giãn cách.) |
 | Ad Free Grants Rewards Instantly | ✘ | Ad-Free players skip rewarded videos and still get the reward. (Người chơi Ad-Free nhận thưởng ngay.) |
 | Pause Game During Ads | ✔ | `timeScale = 0` + mute while a full-screen ad is open. (Tạm dừng game + tắt tiếng.) |
+| Banner / Native Load Mode | OnDemand | `OnDemand`: loaded when shown. `Preload`: loaded hidden at start. (Tải khi hiện hoặc tải sẵn rồi giữ ẩn.) |
 | Rewarded / Interstitial Load Mode | Preload | `Preload` or `OnDemand`. See [Loading strategy](#loading-strategy--avoid-wasted-loads-chiến-lược-tải--tránh-tải-thừa). (Tải sẵn hoặc tải khi cần.) |
 | Rewarded On Demand Wait | 5 s | OnDemand: how long a show waits for the load. (Thời gian chờ tải khi hiện.) |
 | Interstitial On Demand Wait | 0 s | Same for interstitials; 0 = never make the game wait. (0 = không bắt game chờ.) |
@@ -694,6 +732,7 @@ config.autoInitialize = false;
 var ids = config.GetProfile(AdsProviderIds.LevelPlay).android;
 ids.appKey = "your_app_key";
 ids.rewarded = "your_rewarded_ad_unit";
+ids.rewardedUnits.Add(new AdUnit("revive", "your_revive_ad_unit", AdUnitLoadMode.OnDemand)); // more ids (thêm ID)
 TNAds.Initialize(config, ok => Debug.Log("Ads ready: " + ok));
 ```
 
@@ -726,7 +765,7 @@ Every show callback receives an `AdResult` exactly once, on the main thread.
 
 1. Install the other SDK (Cài SDK còn lại) — e.g. LevelPlay.
 2. `Tools > TNGameAds > Settings` → **Active Provider** = `levelplay`.
-3. Fill its ids (Điền ID của nó). The AdMob ids stay saved in their own profile. (ID AdMob vẫn được giữ trong profile riêng.)
+3. Fill its ids (Điền ID của nó). The AdMob ids stay saved. (ID AdMob vẫn được giữ.)
 4. Build. **No game code changes.** (Build. **Không sửa code game.**)
 
 You can also pick the provider from your server or Firebase Remote Config — see [Remote settings](#3-remote-settings-cấu-hình-từ-server).
@@ -854,8 +893,8 @@ Notes (Lưu ý):
 
 ### 4. Fallback chain (Chuỗi provider dự phòng)
 
-Add provider ids to **Fallback Providers**. TNGameAds loads from the active provider first; when it has no ad, it tries the next one, and shows from the first provider that is ready. Banners fall back the same way.
-(Thêm provider vào **Fallback Providers**. TNGameAds tải từ provider chính trước; không có quảng cáo thì thử provider tiếp theo, và hiện từ provider đầu tiên sẵn sàng. Banner cũng dự phòng như vậy.)
+In **Backup networks** press **+ Add backup network**, pick one and fill its ids. TNGameAds loads from the active provider first; when it has no ad, it tries the next one, and shows from the first provider that is ready. Banners fall back the same way.
+(Ở **Backup networks** bấm **+ Add backup network**, chọn mạng rồi điền ID. TNGameAds tải từ provider chính trước; không có quảng cáo thì thử provider tiếp theo, và hiện từ provider đầu tiên sẵn sàng. Banner cũng dự phòng như vậy.)
 
 Typical use — your own ad server first, then AdMob (Ví dụ thường gặp — server quảng cáo riêng trước, AdMob sau):
 
@@ -875,8 +914,8 @@ public sealed class HouseAdsProvider : IAdsProvider, IAdFormatSupport
 
 ```
 2. Config (Cấu hình):
-   Active Provider     = house
-   Fallback Providers  = [ admob ]          → chain: house > admob
+   Active Provider  = house
+   Backup networks  = admob          → chain: house > admob
 ```
 
 How it behaves (Cách hoạt động):
@@ -917,7 +956,7 @@ Your game already has its own Remote Config parameters? Keep them. In **Firebase
 | `admob_rewarded_ios` | `admob.ios.rewarded` | `ca-app-pub-xxx/444` |
 | `rewarded_id` (with a Firebase platform condition) | `admob.current.rewarded` | Android / iOS value per condition (giá trị theo điều kiện nền tảng) |
 
-- Ad unit id targets are `provider.platform.slot`: platform `android`, `ios` or `current` (the platform the game runs on); slot `appKey`, `rewarded`, `interstitial`, `banner`, `native`. Only that one id changes — the others stay. (ID quảng cáo có dạng `provider.nền tảng.loại`; chỉ ID đó đổi, các ID khác giữ nguyên.)
+- Ad unit id targets are `provider.platform.slot`: platform `android`, `ios` or `current` (the platform the game runs on); slot `appKey`, `rewarded`, `interstitial`, `banner`, `native`. Only that one id changes — the others stay. Add a placement for [its own id](#several-ids-of-one-format-nhiều-id-cho-một-loại): `admob.android.rewarded.revive`. (ID quảng cáo có dạng `provider.nền tảng.loại`, thêm tên vị trí cho ID riêng của vị trí; chỉ ID đó đổi, các ID khác giữ nguyên.)
 - Parameters you don't map are never touched. Set **Key Prefix** and **Json Key** empty if you only want your own names. (Tham số không ánh xạ thì không bị đụng tới. Để trống Key Prefix và Json Key nếu chỉ muốn dùng tên của game.)
 - In code (Trong code): `TNAds.ApplyRemoteValues(values, new[] { new RemoteKeyMapping("inter_capping_time", "interstitialCooldown") })`.
 
@@ -1034,7 +1073,7 @@ public sealed class MyMaxProvider : IAdsProvider
 }
 ```
 
-Then set **Active Provider** to `max` and fill the `max` profile. (Rồi chọn Active Provider = `max` và điền profile `max`.)
+Then pick `max` as **Active Provider** (or as a **backup network**) and fill its ids. The Inspector finds your class by itself; an adapter whose `Id` is set in its constructor is listed only in Play mode. (Rồi chọn `max` làm Active Provider hoặc mạng dự phòng và điền ID. Inspector tự tìm class của bạn; nếu `Id` được gán trong constructor thì chỉ hiện khi Play.)
 
 Rules for adapters (Quy tắc cho adapter):
 
@@ -1043,7 +1082,7 @@ Rules for adapters (Quy tắc cho adapter):
 3. Don't retry loads yourself — report `OnAdLoadFailed`, TNGameAds retries with backoff. (Không tự retry.)
 4. Report `OnAdRevenuePaid` with the value in currency units. (Báo doanh thu theo đơn vị tiền.)
 5. Optionally report the SDK reward with `ctx.Listener.OnAdRewarded(...)` before finishing. (Tuỳ chọn: báo phần thưởng SDK.)
-6. Optional interfaces (Interface tuỳ chọn): `IServerSideVerificationProvider` (SSV), `IAdFormatSupport` (skip formats in a fallback chain / bỏ qua loại không hỗ trợ), `IPrivacyOptionsProvider`, `INativeOverlayProvider`, `ICustomNativeAdProvider` (native ads / quảng cáo gốc), `IDisposable`.
+6. Optional interfaces (Interface tuỳ chọn): `IMultiAdUnitProvider` (several ad unit ids per format / nhiều ID cho một loại), `IPreloadProvider` (preload banner / native / tải sẵn banner, native), `IServerSideVerificationProvider` (SSV), `IAdFormatSupport` (skip formats in a fallback chain / bỏ qua loại không hỗ trợ), `IPrivacyOptionsProvider`, `INativeOverlayProvider`, `ICustomNativeAdProvider` (native ads / quảng cáo gốc), `IDisposable`.
 7. `ctx.UserId` holds the id from `TNAds.SetUserId` at init time. (`ctx.UserId` là ID người chơi lúc khởi tạo.)
 
 Put your adapter in its own assembly with a `defineConstraints` entry so it compiles only when the SDK is present — see `Runtime/Providers/AdMob/TNGameAds.AdMob.asmdef`.
@@ -1086,10 +1125,10 @@ Run the package tests (Chạy test của package): add `"testables": ["com.tn.ga
 | `ShowRewarded(string placement, Action<AdResult>, string customData = null)` | Rewarded ad; `customData` goes to your SSV callback. (Video thưởng; `customData` gửi kèm callback SSV.) |
 | `ShowRewarded(string placement, Action onRewarded, Action<AdResult> onNotRewarded = null, string customData = null)` | Short form. (Dạng ngắn.) |
 | `ShowRewardedAsync(string placement, string customData = null)` | `Task<AdResult>` |
-| `IsRewardedReady` | A rewarded ad can be shown now. (Có thể hiện video thưởng.) |
+| `IsRewardedReady`, `IsRewardedReadyFor(string placement)` | A rewarded ad can be shown now / at this placement. (Có thể hiện video thưởng / ở vị trí này.) |
 | `ShowInterstitial(string placement = null, Action<AdResult> onClosed = null)` | Interstitial; `onClosed` always called. (Luôn gọi `onClosed`.) |
 | `ShowInterstitialAsync(string placement)` | `Task<AdResult>` |
-| `IsInterstitialReady`, `CanShowInterstitial` | Loaded / loaded and not capped. (Đã tải / đã tải và không bị giới hạn.) |
+| `IsInterstitialReady`, `IsInterstitialReadyFor(string placement)`, `CanShowInterstitial` | Loaded / loaded for this placement / loaded and not capped. (Đã tải / đã tải cho vị trí này / đã tải và không bị giới hạn.) |
 | `ShowBanner(BannerPosition? position = null, string placement = null)`, `HideBanner()`, `IsBannerRequested` | Banner. |
 | `ShowNativeOverlay(NativeOverlayOptions options = null, string placement = null)`, `HideNativeOverlay()`, `IsNativeOverlayRequested` | A. Native overlay. (Quảng cáo gốc overlay.) |
 | `LoadNativeAd(string placement, Action<NativeAdResult>)`, `LoadNativeAdAsync(string placement)` | B. Custom native → `TNNativeAd` (`Data`, `RecordImpression()`, `PerformClick()`, `Dispose()`). (Quảng cáo gốc tự thiết kế.) |
@@ -1102,7 +1141,7 @@ Run the package tests (Chạy test của package): add `"testables": ["com.tn.ga
 | `IsWaitingForRemoteSettings`, `ProceedWithoutRemoteSettings()` | Waiting for remote settings / start now with the local config. (Đang chờ cấu hình / khởi động luôn bằng cấu hình local.) |
 | `SetGamePauser(IGamePauser)` | Custom pause. (Tạm dừng tuỳ chỉnh.) |
 | `OpenDebugger()` | SDK debugger. |
-| `Load(AdFormat)`, `IsWaitingToShow` | Load now (OnDemand) / a show waits for its load. (Tải ngay / đang chờ tải để hiện.) |
+| `Load(AdFormat)`, `Load(AdFormat, string placement)`, `IsWaitingToShow` | Load now (OnDemand) / a show waits for its load. (Tải ngay / đang chờ tải để hiện.) |
 | `IsShowingFullscreenAd` | A full-screen ad is open. (Đang mở quảng cáo toàn màn hình.) |
 | Events: `OnInitialized`, `OnRewardedAvailabilityChanged`, `OnAdEvent`, `OnAdRevenuePaid`, `OnAdFreeChanged`, `OnFullscreenAdStateChanged` | See above. (Xem phần trên.) |
 
@@ -1116,6 +1155,8 @@ Run the package tests (Chạy test của package): add `"testables": ["com.tn.ga
 | `IGamePauser` | How the game pauses during ads. (Cách tạm dừng game.) |
 | `IPrivacyOptionsProvider` | Provider privacy form. (Form quyền riêng tư.) |
 | `IServerSideVerificationProvider` | Receives user id + custom data for SSV. (Nhận user id và custom data cho SSV.) |
+| `IMultiAdUnitProvider` | Several ad unit ids per format. (Nhiều ID cho mỗi loại.) |
+| `IPreloadProvider` | Preload banners / native overlays hidden. (Tải sẵn banner / native.) |
 | `IAdFormatSupport` | Tells the fallback chain which formats a provider can serve. (Báo loại quảng cáo provider phục vụ được.) |
 | `INativeOverlayProvider` | Native overlay drawn by the SDK. (Native overlay do SDK vẽ.) |
 | `ICustomNativeAdProvider` | Native ad data for your own UI, e.g. from your server. (Dữ liệu quảng cáo gốc, ví dụ từ server riêng.) |

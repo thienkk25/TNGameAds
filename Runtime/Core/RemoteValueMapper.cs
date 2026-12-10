@@ -11,7 +11,8 @@ namespace TNGameAds
     /// One of YOUR remote parameters and what it controls. <see cref="target"/> is a TNGameAdsConfig field
     /// (<c>interstitialCooldown</c>) or an ad unit id <c>provider.platform.slot</c>
     /// (<c>admob.android.rewarded</c>, <c>levelplay.ios.appKey</c>, <c>admob.current.banner</c> — current = the platform
-    /// the game runs on, handy with a Firebase platform condition).
+    /// the game runs on, handy with a Firebase platform condition). Add a placement for the id of that placement:
+    /// <c>admob.android.rewarded.revive</c>.
     /// (Một tham số của game và thứ nó điều khiển: một trường cấu hình hoặc một ID quảng cáo provider.nền tảng.loại.)
     /// </summary>
     [Serializable]
@@ -260,13 +261,13 @@ namespace TNGameAds
             members[field.Name] = json;
         }
 
-        // target "admob.android.rewarded" (provider.platform.slot)
+        // target "admob.android.rewarded" (provider.platform.slot) or "admob.android.rewarded.revive" (+ placement)
         static void AddAdUnitId(RemoteSettingsPatch patch, string key, string target, string value, ICollection<string> warnings)
         {
             var parts = target.Split('.');
-            if (parts.Length != 3 || parts[0].Trim().Length == 0)
+            if (parts.Length < 3 || parts[0].Trim().Length == 0)
             {
-                warnings?.Add($"{key}: target '{target}' must be provider.platform.slot, e.g. admob.android.rewarded — ignored");
+                warnings?.Add($"{key}: target '{target}' must be provider.platform.slot, e.g. admob.android.rewarded (or admob.android.rewarded.placement) — ignored");
                 return;
             }
 
@@ -282,6 +283,19 @@ namespace TNGameAds
             {
                 warnings?.Add($"{key}: '{slot}' must be appKey, rewarded, interstitial, banner or native — ignored");
                 return;
+            }
+
+            if (parts.Length > 3)
+            {
+                // The id of one placement: admob.android.rewarded.revive. (ID của một vị trí.)
+                var placement = string.Join(".", parts, 3, parts.Length - 3).Trim();
+                if (placement.Length == 0 || string.Equals(slot, "appKey", StringComparison.OrdinalIgnoreCase))
+                {
+                    warnings?.Add($"{key}: target '{target}' must end with a placement of an ad format — ignored");
+                    return;
+                }
+
+                slot += "." + placement;
             }
 
             patch.AdUnitIds.Add(new RemoteSettingsPatch.AdUnitIdChange
